@@ -2,6 +2,9 @@ import React, { useMemo } from "react";
 import { AbsoluteFill, Audio, Series, staticFile, useVideoConfig } from "remotion";
 import { BrandWatermark } from "./components/BrandWatermark";
 import { KaraokeSubtitle } from "./components/KaraokeSubtitle";
+import { PatternLayer } from "./components/PatternLayer";
+import { PresenterOverlay } from "./components/PresenterOverlay";
+import { CharacterScene } from "./scenes/CharacterScene";
 import { TopProgressBar } from "./components/TopProgressBar";
 import { ChatSimScene } from "./scenes/ChatSimScene";
 import { DeviceMockupScene } from "./scenes/DeviceMockupScene";
@@ -24,8 +27,20 @@ export type MainVideoProps = {
 const renderScene = (
   scene: SceneData,
   theme: ThemeConfig,
-  storyboard: StoryboardData
+  storyboard: StoryboardData,
+  sceneIndex: number
 ) => {
+  if (scene.scene_type === "character_story") {
+    return (
+      <CharacterScene
+        scene={scene}
+        theme={theme}
+        storyboard={storyboard}
+        sceneIndex={sceneIndex}
+      />
+    );
+  }
+
   if (
     scene.scene_type === "dynamic_ad" ||
     Boolean(scene.promo_layout)
@@ -112,6 +127,7 @@ export const MainVideo: React.FC<MainVideoProps> = ({
 }) => {
   const { durationInFrames, fps } = useVideoConfig();
   const theme = getThemeById(storyboard.theme_id, storyboard.custom_palette);
+  const presenter = (storyboard.cast || []).find((c) => c.role !== "ghost");
 
   const rawTrack =
     storyboard.audio_profile?.ambience_track || storyboard.ambient_sound || "";
@@ -186,14 +202,31 @@ export const MainVideo: React.FC<MainVideoProps> = ({
                   volume={0.42}
                 />
               )}
-              {renderScene(scene, theme, storyboard)}
+              {renderScene(scene, theme, storyboard, idx)}
+              {/* Per-scene shape/pattern accent on non-character scenes */}
+              {scene.pattern_variant && scene.scene_type !== "character_story" && (
+                <PatternLayer
+                  variant={scene.pattern_variant}
+                  seed={scene.pattern_seed}
+                  colors={[theme.accentColor, theme.secondaryAccent]}
+                  opacity={0.14}
+                />
+              )}
+              {scene.character_overlay && presenter && (
+                <PresenterOverlay
+                  member={presenter}
+                  pose={scene.character_poses?.[presenter.id]}
+                  accentColor={theme.accentColor}
+                />
+              )}
             </AbsoluteFill>
           </Series.Sequence>
         ))}
       </Series>
 
       <TopProgressBar theme={theme} />
-      {storyboard.mode !== "storytelling" && (
+      {storyboard.mode !== "storytelling" &&
+        !(storyboard.content_type === "tips" && !storyboard.brand_name) && (
         <BrandWatermark
           brandName={storyboard.brand_name || "etalase.online"}
           theme={theme}

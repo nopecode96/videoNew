@@ -12,7 +12,8 @@ export type SceneType =
   | "chat_sim"
   | "device_mockup"
   | "split_compare"
-  | "stat_chart";
+  | "stat_chart"
+  | "character_story";
 
 export type PromoLayout =
   | "poster_depth_hero"
@@ -75,6 +76,32 @@ export type CameraMotion =
   | "pan_left"
   | "pan_right";
 
+export type PatternVariant =
+  | "dots_orbit"
+  | "wave_bands"
+  | "triangle_rain"
+  | "halftone_burst"
+  | "blob_drift"
+  | "confetti"
+  | "concentric_rings"
+  | "zigzag_stripes"
+  | "hex_grid"
+  | "star_sparkle";
+
+export type FrameShape = "arch" | "circle" | "diagonal" | "blob" | "ticket" | "full";
+
+export interface CastMember {
+  id: string;
+  role: "presenter" | "speaker" | "listener" | "protagonist" | "ghost";
+  gender: "pria" | "wanita" | "none";
+  hair_style: "short" | "long" | "ponytail" | "hoodie";
+  skin_color: string;
+  hair_color: string;
+  outfit_color: string;
+  eerie?: boolean;
+  beard?: boolean;
+}
+
 export interface ChatMessage {
   sender: "customer" | "owner";
   text: string;
@@ -128,6 +155,11 @@ export interface SceneData {
   stat_unit?: string;
   stat_label?: string;
   chart_bars?: ChartBar[];
+  pattern_variant?: PatternVariant;
+  pattern_seed?: number;
+  frame_shape?: FrameShape;
+  character_poses?: Record<string, string>;
+  character_overlay?: boolean;
 }
 
 export interface AudioProfile {
@@ -165,6 +197,12 @@ export interface StoryboardData {
   price_label?: string;
   theme_selection?: string;
   social_metadata?: SocialMetadata;
+  content_type?: "storytelling" | "tips" | "promosi";
+  content_subtype?: string;
+  content_label?: string;
+  voice_gender?: "pria" | "wanita";
+  orientation?: "portrait" | "landscape";
+  cast?: CastMember[];
   scenes: SceneData[];
 }
 

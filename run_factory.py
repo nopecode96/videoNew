@@ -16,6 +16,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from pipeline.content_filters import (
+    CONTENT_TYPES,
+    ORIENTATION_TO_FORMAT,
+    VOICE_GENDERS,
+    resolve_filter,
+)
 from pipeline.niche_presets import NICHE_IDS
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -163,7 +169,64 @@ def main() -> None:
         action="store_true",
         help="Prepare assets & sync to studio without running Remotion CLI render",
     )
+    # --- Filter generator video animasi (Rp 0, lokal) ---
+    parser.add_argument(
+        "--type",
+        dest="content_type",
+        type=str,
+        default="",
+        choices=["", *CONTENT_TYPES],
+        help="Tipe konten: storytelling | tips | promosi (mengatur --mode & --niche otomatis)",
+    )
+    parser.add_argument(
+        "--subtype",
+        type=str,
+        default="",
+        help=(
+            "storytelling: horor|pria_pria|wanita_wanita; tips: affiliate|umkm|ai; "
+            "promosi: locallytrip|etalase|sistemforwarding|produk"
+        ),
+    )
+    parser.add_argument(
+        "--voice",
+        dest="voice_gender",
+        type=str,
+        default="auto",
+        choices=list(VOICE_GENDERS),
+        help="Suara narator: pria | wanita | auto (default per subtipe)",
+    )
+    parser.add_argument(
+        "--orientation",
+        type=str,
+        default="",
+        choices=["", *ORIENTATION_TO_FORMAT],
+        help="Ukuran video: portrait (1080x1920) | landscape (1920x1080); menimpa --format",
+    )
+    parser.add_argument(
+        "--brand",
+        type=str,
+        default="",
+        help="Khusus --type tips: brand yang disebut di video (kosong = tips netral tanpa brand)",
+    )
     args = parser.parse_args()
+
+    if args.orientation:
+        args.video_format = ORIENTATION_TO_FORMAT[args.orientation]
+    if args.content_type:
+        if not args.subtype:
+            parser.error(f"--subtype wajib diisi untuk --type {args.content_type}: {', '.join(CONTENT_TYPES[args.content_type])}")
+        try:
+            spec = resolve_filter(args.content_type, args.subtype)
+        except ValueError as exc:
+            parser.error(str(exc))
+        args.mode = spec["mode"]
+        args.niche = spec["niche"]
+        if not (args.ref or args.url) and spec.get("ref_url"):
+            args.ref = spec["ref_url"]
+        if spec.get("requires_image") and not args.image:
+            parser.error("--type promosi --subtype produk butuh --image <path gambar produk>")
+        if not (args.ref or args.url or args.topic) and spec.get("default_topic"):
+            args.topic = spec["default_topic"]
 
     ref_url = sanitize_ref_url(args.ref or args.url)
 
@@ -172,7 +235,8 @@ def main() -> None:
         output_path = Path(args.output)
     else:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_path = FINAL_DIR / f"{args.niche}_{args.video_format}_{ts}.mp4"
+        stem = f"{args.content_type}_{args.subtype}" if args.content_type else args.niche
+        output_path = FINAL_DIR / f"{stem}_{args.video_format}_{ts}.mp4"
 
     if not output_path.is_absolute():
         output_path = (ROOT_DIR / output_path).resolve()
@@ -205,6 +269,12 @@ def main() -> None:
         step0_cmd.extend(["--promo", args.promo])
     if args.usp:
         step0_cmd.extend(["--usp", args.usp])
+    if args.content_type:
+        step0_cmd.extend(
+            ["--type", args.content_type, "--subtype", args.subtype, "--voice", args.voice_gender]
+        )
+        if args.content_type == "tips":
+            step0_cmd.extend(["--brand", args.brand])
     run_step(step0_cmd, ROOT_DIR, "00_fetch_trends (Scrape & Storyboard)")
 
     # Step 2: Generate voiceover + word-level timestamps
