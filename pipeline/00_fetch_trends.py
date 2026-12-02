@@ -169,8 +169,8 @@ def gemini_endpoint(model: str) -> str:
 def post_gemini(payload: dict, api_key: str, timeout: int = 35) -> tuple[dict, str]:
     """
     POST a generateContent payload, trying each configured model in order.
-    404 (model not found) or a persistent 429 (free-tier quota for that model) moves on to the next
-    model; any other error is raised so the caller can use its local fallback.
+    404 (model not found), a persistent 429 (free-tier quota for that model) or a persistent 500/503
+    (model overloaded) moves on to the next model; any other error is raised so the caller can use its local fallback.
     Returns (response_json, model_used).
     """
     last_error = "no Gemini model configured"
@@ -191,7 +191,7 @@ def post_gemini(payload: dict, api_key: str, timeout: int = 35) -> tuple[dict, s
             break
         assert resp is not None
         last_error = f"{model}: HTTP {resp.status_code}: {resp.text[:200]}"
-        if resp.status_code in (404, 429):
+        if resp.status_code in (404, 429, 500, 503):
             print(f"[00_fetch_trends] Gemini model '{model}' tidak tersedia/limit ({resp.status_code}); coba model berikutnya.")
             continue
         raise RuntimeError(last_error)
@@ -1846,6 +1846,8 @@ def build_comic_fallback_storyboard(
     )
     scenes: list[dict] = []
     cursor_frame = 0
+    climax_count = 0
+    middle_count = 0
 
     for idx, panel_path in enumerate(selected, start=1):
         with Image.open(panel_path) as im:
@@ -1869,19 +1871,28 @@ def build_comic_fallback_storyboard(
         elif idx in climax_indices:
             camera_focus = "dramatic_shake"
             beat_head = f"Titik Ketegangan #{idx}"
-            narration = (
+            climax_lines = (
                 "Tepat di detik itu, semuanya terasa berubah... ekspresi mereka langsung menangkap "
-                "ketegangan yang sulit disembunyikan."
+                "ketegangan yang sulit disembunyikan.",
+                "Lalu datang momen yang paling bikin deg-degan... satu kalimat, dan suasananya tidak lagi sama.",
             )
+            narration = climax_lines[climax_count % len(climax_lines)]
+            climax_count += 1
         else:
             camera_focus = "pan_down" if is_tall else focus_cycle[idx % len(focus_cycle)]
+            # Distinct lines in order: no sentence repeats within one video (up to 8 middle beats)
             templates = [
                 "Pelan-pelan, percakapan kecil ini mulai membuka isi hati yang sebenarnya...",
-                f"Perhatikan detail ekspresinya... ada rasa canggung, sekaligus harapan yang diam-diam tumbuh di sela dialog.",
-                f"Dari sudut pandang ini, kita mulai mengerti kenapa pilihan tadi terasa begitu berat... semuanya saling terhubung.",
-                f"Suasana makin intens, setiap tatapan terasa membawa cerita tersendiri yang bikin ikut terbawa perasaan.",
+                "Perhatikan detail ekspresinya... ada rasa canggung, sekaligus harapan yang diam-diam tumbuh di sela dialog.",
+                "Dari sudut pandang ini, kita mulai mengerti kenapa pilihan tadi terasa begitu berat... semuanya saling terhubung.",
+                "Suasana makin intens, setiap tatapan terasa membawa cerita tersendiri yang bikin ikut terbawa perasaan.",
+                "Ada jarak yang tak terlihat di antara mereka... dekat, tapi seperti masih saling menebak.",
+                "Hal kecil yang tadi terlihat biasa, ternyata jadi petunjuk penting untuk babak berikutnya.",
+                "Di balik senyum itu, ada keraguan yang belum berani diucapkan...",
+                "Waktu seperti melambat, dan setiap kata terasa punya arti yang lebih dalam.",
             ]
-            narration = templates[(idx - 2) % len(templates)]
+            narration = templates[middle_count % len(templates)]
+            middle_count += 1
             beat_head = f"Panel {idx}"
 
         dur_frames = 135 if video_format == "tiktok" else 165

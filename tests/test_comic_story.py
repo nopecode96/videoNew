@@ -208,14 +208,34 @@ class ComicStoryTests(unittest.TestCase):
 
         def fake_post(url, **_kw):
             calls.append(url)
-            return _Resp(404) if "missing-model" in url else _Resp(200, {"ok": True})
+            if "missing-model" in url:
+                return _Resp(404)
+            if "busy-model" in url:
+                return _Resp(503)
+            return _Resp(200, {"ok": True})
 
-        with mock.patch.dict(os.environ, {"GEMINI_MODEL": "missing-model", "GEMINI_FALLBACK_MODELS": "good-model"}):
+        env = {"GEMINI_MODEL": "missing-model", "GEMINI_FALLBACK_MODELS": "busy-model,good-model"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(trends_mod.time, "sleep"):
             with mock.patch.object(trends_mod.requests, "post", side_effect=fake_post):
                 body, model = trends_mod.post_gemini({}, "key")
         self.assertEqual(model, "good-model")
         self.assertEqual(body, {"ok": True})
-        self.assertEqual(len(calls), 2)
+        # 404 once, 503 twice (one retry), then success
+        self.assertEqual(len(calls), 4)
+
+    def test_comic_fallback_has_no_repeated_narration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i in range(1, 11):
+                p = Path(tmp) / f"panel_{i:02d}.png"
+                Image.new("RGB", (700, 700), (50, 70, 120)).save(p)
+                paths.append(p)
+            sb = trends_mod.build_comic_fallback_storyboard(
+                paths, {"series_title": "X"}, {}, topic=None, niche="cerita_percintaan", video_format="tiktok"
+            )
+            lines = [s["narration"] for s in sb["scenes"]]
+            self.assertEqual(len(lines), 10)
+            self.assertEqual(len(set(lines)), 10)
 
 
 if __name__ == "__main__":
