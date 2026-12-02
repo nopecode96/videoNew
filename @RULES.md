@@ -1,0 +1,138 @@
+# @RULES.md — Faceless Video Factory v2 Architecture & UI Rules
+
+## 1. Platform & Prinsip Arsitektur
+- **Target Hardware:** macOS Apple Silicon (`arm64` / M1), menggunakan binary native `@remotion/compositor-darwin-arm64`.
+- **Dual Format Video:**
+  - `tiktok`: Portrait 9:16 (`1080x1920`), `30 fps`, target 25–45 detik (5–7 adegan).
+  - `youtube`: Landscape 16:9 (`1920x1080`), `30 fps`, target 90–180 detik (12–18 adegan terstruktur: Intro -> Poin Utama -> Studi Kasus -> Penutup).
+- **100% Gratis & Lokal:**
+  - TTS utama menggunakan **F5-TTS-INDO-FINETUNE-V2 4-bit MLX** (`models/f5-tts-indo-mlx/model_v1_4b.safetensors`, ~1,0 GB RAM Apple Silicon MLX) dengan preset klip referensi mood (`f5_ref` per niche) dan sinkronisasi subtitle energi RMS; opsi **VoxCPM2** (`tools/llama.cpp-omni/build/bin/voxcpm2-cli`) atau *fallback* `edge-tts` (`--tts-engine auto | f5 | voxcpm2 | edge`).
+  - **Pseudo Image-to-Video (Rp 0):** Ekstraksi gambar produk/hero dari URL target dan penghapusan latar lokal menggunakan `rembg` + `onnxruntime` (`CPUExecutionProvider`) menjadi `03_assets/product_cutout.png`, dianimasikan dengan `<PseudoImageToVideo />` (3D tilt, floating, glossy shimmer, radial glow + bokeh SVG, camera push/pull).
+  - Visual 2D menggunakan vektor SVG prosedural + React (`spring`, `interpolate`) + Tailwind CSS.
+  - Gemini API (`gemini-3.8-flash`) dan Cloudflare Image Worker bersifat opsional di `.env` (fallback otomatis lokal untuk Gemini jika tidak tersedia/error; untuk CF Image Worker gagal eksplisit jika diisi dan error).
+
+---
+
+## 2. Parameter CLI `run_factory.py`
+```bash
+.venv/bin/python run_factory.py \
+  --mode promosi \
+  --niche promosi_website \
+  --format tiktok \
+  --ref "https://rafa.etalase.online" \
+  --output "04_final_video/rafa_v1.mp4"
+```
+- `--mode`: `promosi` | `storytelling` (default: `promosi`).
+- `--niche`: Salah satu dari 15 preset di `pipeline/niche_presets.py`:
+  `umum`, `promosi_website`, `promosi_product`, `cerita_percintaan`, `cerita_keluarga`, `cerita_kehidupan`, `cerita_horor`, `cerita_bebas`, `tips_umkm`, `tips_affiliate`, `tips_antigravity`, `tips_claude`, `tips_antar_pria`, `tips_antar_wanita`, `tips_cinta`.
+- `--format`: `tiktok` (`1080x1920`) | `youtube` (`1920x1080`).
+- `--ref` (alias `--url`): Opsional — URL website, URL produk Shopee (`shopee.co.id` / `s.shopee.co.id` / `shp.ee`, otomatis ekstrak slug + `image_ids` CDN gratis Rp 0), atau URL TikTok publik.
+- `--topic`: Opsional — topik bebas jika tanpa `--ref`.
+- `--image` / `--price` / `--promo` / `--usp`: Opsional — gambar produk tambahan (path lokal/URL), label harga, tag promo, dan poin keunggulan (`;` separated) untuk iklan produk/affiliate gratis tanpa API berbayar.
+- `--theme`: `auto` | `midnight_gold` | `warm_story_2d` | `clean_saas_light` | `neon_pulse` | `terracotta_warm`.
+- `--tts-engine`: `auto` (default: F5-TTS MLX 4-bit -> VoxCPM2 -> edge-tts) | `f5` | `voxcpm2` | `edge`.
+- `--output`: Path MP4 final (default otomatis: `04_final_video/<niche>_<format>_<timestamp>.mp4`).
+
+---
+
+## 3. Skema `storyboard.json`
+File `02_scripts/storyboard.json` (disinkronkan ke `studio/public/data/storyboard.json`):
+
+```json
+{
+  "title": "Judul Kampanye",
+  "source_url": "https://example.com/...",
+  "brand_name": "etalase.online",
+  "mode": "promosi",
+  "niche": "promosi_website",
+  "format": "tiktok",
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "total_duration_frames": 840,
+  "theme_id": "clean_saas_light",
+  "voice_id": "id-ID-ArdiNeural",
+  "voice_rate": "+8%",
+  "story_mood": "romantic_sunset",
+  "ambient_sound": "rain_night",
+  "is_horror": false,
+  "has_mockup": true,
+  "has_product_cutout": true,
+  "social_metadata": {
+    "hook_caption": "Kalimat pembuka singkat pemancing rasa penasaran (maks 120 karakter)",
+    "body_caption": "2-3 kalimat natural percakapan merangkum solusi video tanpa hard-selling.",
+    "cta": "Cek link di bio buat rapihin katalog tokomu sekarang!",
+    "hashtags": ["#fyp", "#kontenkreator", "#bisnisonline", "#katalogonline", "#umkmindonesia"],
+    "seo_keywords": ["katalog online whatsapp", "cara rekap orderan otomatis"]
+  },
+  "scenes": [
+    {
+      "id": "scene_01",
+      "scene_type": "kinetic_hook",
+      "narration": "Teks narasi bahasa Indonesia natural untuk dibacakan voiceover.",
+      "headline": "Headline singkat & tajam",
+      "subheadline": "Penjelasan pendukung singkat",
+      "bullets": ["Poin 1", "Poin 2"],
+      "theme_color": "#EA580C",
+      "bg_prompt": "",
+      "sfx": "whoosh",
+      "illustration_variant": "mobile_showcase",
+      "camera_motion": "zoom_in",
+      "duration_frames": 120,
+      "start_frame": 0
+    }
+  ]
+}
+```
+
+### Daftar `scene_type` Tersedia
+1. `generative_art` — **Generative SVG & Dynamic Layout Engine** (`GenerativeArtScene.tsx`), merender kode `custom_svg` unik per adegan dengan `motion_primitives` dan 6 `layout_variant` non-kotak (`full_bleed_cinema`, `comic_panels`, `pov_first_person`, `kinetic_editorial`, `diary_note`, `split_silhouette`). Mode `storytelling` otomatis menyembunyikan `BrandWatermark` & badge tema untuk tampilan *full-bleed* sinematik.
+2. `kinetic_hook` — Tipografi hook tebal dengan animasi `spring` per kata + garis aksen SVG menggambar otomatis.
+3. `story_2d` — Ilustrasi vektor SVG 2D (`night_building`, `busy_workspace`, `creator_desk`, `delivery_motion`, `mobile_showcase`), mendukung efek horor gelap & `<PseudoImageToVideo />` saat `has_product_cutout` aktif.
+4. `product_hero` — Adegan showcase utama dengan komponen `<PseudoImageToVideo />` untuk menghidupkan `product_cutout.png` (3D tilt, float, glossy shimmer, bokeh glow).
+5. `chat_sim` — Simulasi chat WhatsApp/DM dengan typing indicator & gelembung berurutan disertai SFX `pop.wav`.
+6. `device_mockup` — Bingkai smartphone modern dengan auto-scroll screenshot halaman target (`mockup.png`).
+7. `split_compare` — Perbandingan **Sebelum** (silang merah animatif) vs **Sesudah** (centang hijau animatif).
+8. `stat_chart` — Counter angka statistik naik otomatis + grafik batang SVG bertumbuh disertai SFX `ding.wav`.
+
+### Daftar `theme_id` & `voice_id`
+- `midnight_gold` — Navy-hitam mewah, aksen emas hangat, pola titik, subtitle `pill`.
+- `warm_story_2d` — Biru tua ke ungu gelap, cahaya jendela kuning hangat, pola gelombang, subtitle `pill`.
+- `clean_saas_light` — Latar terang broken-white/krem, kartu putih, teks gelap kontras tinggi, aksen oranye-merah, subtitle `highlight_box`.
+- `neon_pulse` — Hitam pekat dengan pola grid tipis, aksen hijau limau/cyan, subtitle `stroke`.
+- `terracotta_warm` — Krem hangat & coklat tua, aksen terakota/sage, subtitle `highlight_box`.
+- `voice_id`: `id-ID-ArdiNeural` atau `id-ID-GadisNeural` (`voice_rate` default `+8%`, storytelling `-2%` s.d. `+2%`, horor `-4%`).
+
+### Universal 2D Animated Storytelling (`UniversalStory2D.tsx`) & Profil Audio Prosodi
+- **`audio_profile` per Niche (`pipeline/niche_presets.py`):**
+  - `cerita_horor`: `id-ID-ArdiNeural`, `rate="-12%"`, `pitch="-6Hz"`, jeda `400/850/1200ms`, `horror_cinematic.wav`.
+  - `cerita_percintaan` / `cerita_keluarga` / `tips_cinta`: `id-ID-GadisNeural`, `rate="-4%"`, `pitch="+1Hz"`, jeda `320/700/1000ms`, `romantic_warm.wav`.
+  - `cerita_kehidupan` / `tips_antar_pria`: `id-ID-ArdiNeural`, `rate="-3%"`, `pitch="-2Hz"`, jeda `300/650/900ms`, `melancholy_rain.wav`.
+  - `promosi_*` / `tips_umkm` / `tips_affiliate` / `tips_antigravity` / `tips_claude`: `rate="+6%"`, `pitch="+0Hz"`, jeda `200/400/600ms`, `modern_upbeat.wav`.
+- **`ambience_track` & Auto-Ducking (`MainVideo.tsx`):** `romantic_warm.wav`, `horror_cinematic.wav`, `melancholy_rain.wav`, `modern_upbeat.wav` diputar *loop* dengan *dynamic volume ducking* (`0.11` saat narator berbicara, naik halus ke `0.24` saat jeda napas, plus fade-in 15 frame & fade-out 30 frame).
+- **`story_mood`:** `romantic_sunset`, `warm_home`, `rainy_melancholy`, `sunrise_hope`, `horror_mist`, `tech_modern`.
+- **`illustration_variant` (8 varian cerita 2D + 5 varian bisnis/tech):**
+  - Cerita 2D: `sunset_silhouette`, `rainy_window`, `warm_family_home`, `starry_rooftop`, `city_walk_night`, `sunrise_horizon`, `haunted_house`, `dark_corridor`.
+  - Bisnis/Tech: `night_building`, `busy_workspace`, `creator_desk`, `delivery_motion`, `mobile_showcase`.
+- **`camera_motion`:** `slow_dolly_in`, `pan_across`, `gentle_float`, `zoom_in`, `zoom_out`, `pan_left`, `pan_right`.
+- **Aturan `GenerativeArtScene` (`custom_svg`, `layout_variant`, `motion_primitives`):**
+  - `custom_svg`: String `<svg viewBox="0 0 1080 1920">` (portrait) atau `<svg viewBox="0 0 1920 1080">` (landscape) berisi ilustrasi 2D berlapis unik per adegan; dibersihkan otomatis di runtime.
+  - `layout_variant` (dirotasi anti-repetisi lewat `01_trends/history.json`): `full_bleed_cinema`, `comic_panels`, `pov_first_person`, `kinetic_editorial`, `diary_note`, `split_silhouette`.
+  - `motion_primitives`: Array kombinasi dari `slow_zoom`, `pan_horizontal`, `handheld_shake`, `floating_layers`, `light_flicker`.
+  - **Tampilan Mode:** `mode === "storytelling"` menyembunyikan `BrandWatermark` dan badge nama tema di atas layar; `mode === "promosi"` tetap menampilkannya.
+
+---
+
+## 4. Aturan Zona Aman Layout (Portrait vs Landscape)
+### A. Mode Portrait TikTok / IG Reels (`1080x1920`)
+- **Zona Atas (`y: 0..180px`):** Hanya `TopProgressBar` dan `BrandWatermark`.
+- **Zona Konten Utama (`top: 220px..1480px`, `px: 72px`):** Seluruh visual utama & kartu adegan.
+- **Zona Subtitle (`bottom: 180px..340px`):** Hanya `KaraokeSubtitle` (maks 2 baris, kontras tinggi).
+- **Zona Mati Bawah (`bottom: 0..170px`):** Kosong agar aman dari UI TikTok/Reels.
+
+### B. Mode Landscape YouTube (`1920x1080`)
+- **Zona Atas (`y: 0..110px`, `px: 80px`):** `TopProgressBar` dan `BrandWatermark` ringkas.
+- **Zona Konten Widescreen 2 Kolom (`top: 132px`, `bottom: 165px`, `px: 80px`):**
+  - Kolom kiri: badge niche, headline, subheadline, dan poin-poin utama.
+  - Kolom kanan: visual utama (SVG 2D, `<PseudoImageToVideo />`, chat card, mockup HP, atau grafik).
+- **Zona Subtitle Bawah (`bottom: 36px`, `px: 140px`):** `KaraokeSubtitle` rata tengah rapi di bagian bawah layar.

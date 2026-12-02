@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Env
+.env
+
+# Node / Remotion
+studio/node_modules/
+studio/out/
+studio/.remotion/
+studio/dist/
+
+# Local TTS models & native C++ inference tools
+models/
+tools/
+
+# Generated / temporary media
+01_trends/*.json
+02_scripts/*.json
+03_assets/*
+04_final_video/*.mp4
+studio/public/assets/*
+studio/public/data/*
+!studio/public/assets/.gitkeep
+!studio/public/data/.gitkeep
+!01_trends/.gitkeep
+!02_scripts/.gitkeep
+!03_assets/.gitkeep
+!04_final_video/.gitkeep
+.DS_Store
+
+# Local backups
+_backup/
+*.tar.gz

@@ -1,0 +1,27 @@
+{
+  "name": "video-factory-m1-studio",
+  "version": "2.0.0",
+  "description": "Faceless Video Factory v2 - Remotion Studio (Apple Silicon arm64)",
+  "private": true,
+  "scripts": {
+    "dev": "remotion studio",
+    "build": "remotion bundle",
+    "render": "remotion render MainVideo ../04_final_video/output.mp4",
+    "versions": "remotion versions"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.234",
+    "@remotion/tailwind": "^4.0.234",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.234"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3"
+  }
+}
