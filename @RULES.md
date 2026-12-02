@@ -136,3 +136,32 @@ File `02_scripts/storyboard.json` (disinkronkan ke `studio/public/data/storyboar
   - Kolom kiri: badge niche, headline, subheadline, dan poin-poin utama.
   - Kolom kanan: visual utama (SVG 2D, `<PseudoImageToVideo />`, chat card, mockup HP, atau grafik).
 - **Zona Subtitle Bawah (`bottom: 36px`, `px: 140px`):** `KaraokeSubtitle` rata tengah rapi di bagian bawah layar.
+
+---
+
+## 5. Filter Generator Video Animasi (`--type`, `--subtype`, `--voice`, `--orientation`)
+Lapisan filter di atas 15 preset niche (`pipeline/content_filters.py`). Alur tetap sama: `01_trends -> 02_scripts -> 03_assets -> 04_final_video`, tetap Rp 0 dan lokal.
+
+```bash
+.venv/bin/python run_factory.py --type storytelling --subtype horor --voice pria --orientation portrait
+.venv/bin/python run_factory.py --type storytelling --subtype wanita_wanita --orientation landscape
+.venv/bin/python run_factory.py --type tips --subtype ai --voice wanita
+.venv/bin/python run_factory.py --type promosi --subtype etalase --orientation portrait
+.venv/bin/python run_factory.py --type promosi --subtype produk --image ~/Desktop/produk.jpg --price "Rp 199.000"
+```
+
+| `--type` | `--subtype` | Niche | Karakter |
+|---|---|---|---|
+| `storytelling` | `horor` | `cerita_horor` | tokoh (gender suara) + sosok bayangan |
+| `storytelling` | `pria_pria` | `tips_antar_pria` | 2 pria |
+| `storytelling` | `wanita_wanita` | `tips_antar_wanita` | 2 wanita |
+| `tips` | `affiliate` / `umkm` / `ai` | `tips_affiliate` / `tips_umkm` / `tips_claude` | 1 presenter |
+| `promosi` | `locallytrip` / `etalase` / `sistemforwarding` | `promosi_website` (+ `--ref` otomatis) | presenter di adegan pembuka & CTA |
+| `promosi` | `produk` | `promosi_product` (wajib `--image`) | presenter di adegan pembuka & CTA |
+
+- `--voice pria|wanita|auto`: mengganti suara edge-tts (Ardi/Gadis), klip referensi F5 (`upbeat_male`↔`upbeat_female`, `reflective_calm`↔`romantic_warm`, `horror_dark`→`romantic_warm`) dan deskripsi VoxCPM2.
+- `--orientation portrait|landscape`: alias `--format tiktok|youtube`.
+- Field storyboard baru: `content_type`, `content_subtype`, `content_label`, `voice_gender`, `orientation`, `cast[]`; per adegan: `pattern_variant`, `pattern_seed`, `frame_shape`, `character_poses`, `character_overlay`.
+- `scene_type: "character_story"` (`CharacterScene.tsx`): karakter SVG `CharacterRig2D` (warna kulit/rambut/baju, mulut bicara, pose `present`/`explain`) dalam jendela berbentuk `arch|circle|diagonal|blob|ticket|full`.
+- `PatternLayer.tsx`: 10 pola prosedural (`dots_orbit`, `wave_bands`, `triangle_rain`, `halftone_burst`, `blob_drift`, `confetti`, `concentric_rings`, `zigzag_stripes`, `hex_grid`, `star_sparkle`) yang tidak berulang berturut-turut dalam satu video.
+- Tes: `python -m unittest discover -s tests`.

@@ -8,7 +8,9 @@ export type CharacterPose =
   | "rooftop_wind"
   | "walk"
   | "dawn_hope"
-  | "eerie_idle";
+  | "eerie_idle"
+  | "present"
+  | "explain";
 
 export type CharacterHairStyle = "short" | "long" | "ponytail" | "hoodie";
 export type CharacterProp = "none" | "phone" | "coffee" | "flashlight";
@@ -35,6 +37,13 @@ export interface CharacterRigProps {
   phaseOffset?: number;
   /** Enables subtle glowing eye glints in horror/mist moods */
   eerieEyes?: boolean;
+  /** Flat-illustration colours (optional; omitted = classic silhouette look) */
+  skinColor?: string;
+  hairColor?: string;
+  /** Animate a simple mouth while the narrator speaks */
+  talking?: boolean;
+  /** Short beard (flat-colour mode) */
+  beard?: boolean;
 }
 
 /** Clamp rotation angle within anatomical joint constraints (degrees). */
@@ -75,7 +84,13 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
   prop = "none",
   phaseOffset = 0,
   eerieEyes = false,
+  skinColor,
+  hairColor,
+  talking = false,
+  beard = false,
 }) => {
+  const hair = hairColor ?? bodyColor;
+  const face = skinColor ?? bodyColor;
   const f = frame + phaseOffset * 18;
   const breatheY = Math.sin(f / 15) * 2.4;
   const blinkY = getBlinkScaleY(frame, phaseOffset);
@@ -157,6 +172,26 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
       elbowBack = -12;
       break;
     }
+    case "present": {
+      // Open-palm presenter gesture towards the viewer / content
+      bodyTilt = Math.sin(f / 30) * 1.5;
+      headAngle = -4 + Math.sin(f / 24) * 5;
+      shoulderFront = -62 + Math.sin(f / 14) * 10;
+      elbowFront = -30 + Math.cos(f / 12) * 8;
+      shoulderBack = 6;
+      elbowBack = -10;
+      break;
+    }
+    case "explain": {
+      // Both hands counting / explaining points
+      bodyTilt = Math.sin(f / 22) * 2.2;
+      headAngle = Math.sin(f / 18) * 6;
+      shoulderFront = -40 + Math.sin(f / 10) * 14;
+      elbowFront = -70 + Math.cos(f / 10) * 12;
+      shoulderBack = -34 + Math.cos(f / 11) * 12;
+      elbowBack = -60 + Math.sin(f / 9) * 10;
+      break;
+    }
     case "eerie_idle": {
       // Unnatural subtle horror twitch every ~45 frames
       const twitch = frame % 45 < 5 ? Math.sin(frame * 2.4) * 12 : Math.sin(f / 25) * 3;
@@ -183,7 +218,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
   return (
     <g transform={rootTransform}>
       {/* Layer 10: Legs (Hip Pivots at ±14, -4) */}
-      {(pose === "walk" || pose === "dawn_hope" || pose === "rooftop_wind" || pose === "eerie_idle" || pose === "seated_bench" || pose === "seated_table") && (
+      {(pose === "walk" || pose === "dawn_hope" || pose === "rooftop_wind" || pose === "eerie_idle" || pose === "seated_bench" || pose === "seated_table" || pose === "present" || pose === "explain" || pose === "phone_gaze") && (
         <g>
           {/* Back Leg */}
           <g transform={`rotate(${legBack}, -10, -4)`}>
@@ -226,7 +261,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
         </g>
 
         {/* Secondary Motion: Flowing Scarf / Coat Collar */}
-        {(pose === "rooftop_wind" || pose === "walk") && (
+        {(pose === "rooftop_wind" || pose === "walk") && !skinColor && (
           <path
             d={`M -10 -116 Q ${-52 - scarfWave * 0.6} ${-102 + scarfWave * 0.35} ${-86 - scarfWave} ${-76 + scarfWave * 0.6}`}
             fill="none"
@@ -246,7 +281,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
           strokeOpacity="0.42"
         />
         {/* Neck */}
-        <rect x="-9" y="-134" width="18" height="20" rx="7" fill={bodyColor} />
+        <rect x="-9" y="-134" width="18" height="20" rx="7" fill={face} />
 
         {/* Layer 30: Head Rig (Neck Pivot: 0, -132) */}
         <g transform={`rotate(${headAngle}, 0, -132)`}>
@@ -254,7 +289,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
           {hairStyle === "long" && (
             <path
               d={`M -34 -168 C -42 -140 -42 -114 ${-34 - scarfWave * 0.25} -94 L -12 -98 L 18 -134 Z`}
-              fill={bodyColor}
+              fill={hair}
               stroke={rimColor}
               strokeWidth="1.2"
               strokeOpacity="0.3"
@@ -264,7 +299,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
             <path
               d={`M -26 -166 Q ${-56 - scarfWave * 0.4} ${-150 + scarfWave * 0.25} ${-62 - scarfWave * 0.6} ${-116 + scarfWave * 0.35}`}
               fill="none"
-              stroke={bodyColor}
+              stroke={hair}
               strokeWidth="16"
               strokeLinecap="round"
             />
@@ -284,7 +319,7 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
             cx="0"
             cy="-160"
             r="30"
-            fill={bodyColor}
+            fill={face}
             stroke={rimColor}
             strokeWidth="1.8"
             strokeOpacity="0.45"
@@ -294,7 +329,28 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
           {hairStyle === "short" && (
             <path
               d="M -29 -166 C -26 -194 20 -196 29 -166 C 14 -176 -12 -176 -29 -166 Z"
-              fill={bodyColor}
+              fill={hair}
+            />
+          )}
+          {/* Fringe for long / ponytail hair when using flat colours */}
+          {skinColor && (hairStyle === "long" || hairStyle === "ponytail") && (
+            <path
+              d="M -31 -160 C -34 -198 30 -200 31 -164 C 18 -178 -4 -184 -31 -160 Z"
+              fill={hair}
+            />
+          )}
+          {skinColor && beard && (
+            <path d="M -22 -152 C -18 -128 26 -126 30 -150 C 22 -138 -12 -138 -22 -152 Z" fill={hair} opacity="0.9" />
+          )}
+          {/* Mouth (talking) */}
+          {skinColor && (
+            <ellipse
+              cx="10"
+              cy="-144"
+              rx="5"
+              ry={talking ? 1.2 + Math.abs(Math.sin(f / 3.2)) * 3.4 : 1.2}
+              fill="#7F1D1D"
+              opacity="0.85"
             />
           )}
 
@@ -305,16 +361,16 @@ export const CharacterRig2D: React.FC<CharacterRigProps> = ({
               cy="0"
               rx="3.2"
               ry="3.6"
-              fill={eerieEyes ? "#EF4444" : rimColor}
-              opacity={eerieEyes ? 0.9 : 0.72}
+              fill={eerieEyes ? "#EF4444" : skinColor ? "#1F2937" : rimColor}
+              opacity={eerieEyes ? 0.9 : skinColor ? 1 : 0.72}
             />
             <ellipse
               cx="8"
               cy="0"
               rx="2.8"
               ry="3.4"
-              fill={eerieEyes ? "#EF4444" : rimColor}
-              opacity={eerieEyes ? 0.9 : 0.72}
+              fill={eerieEyes ? "#EF4444" : skinColor ? "#1F2937" : rimColor}
+              opacity={eerieEyes ? 0.9 : skinColor ? 1 : 0.72}
             />
           </g>
         </g>
