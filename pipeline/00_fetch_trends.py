@@ -36,7 +36,13 @@ try:
         generate_procedural_scene_svg,
         sanitize_custom_svg,
     )
-    from pipeline.content_filters import CONTENT_TYPES, VOICE_GENDERS, apply_filters_to_storyboard
+    from pipeline.content_filters import (
+        BRAND_SENTINEL,
+        CONTENT_TYPES,
+        VOICE_GENDERS,
+        apply_filters_to_storyboard,
+        finalize_brand,
+    )
 except ImportError:
     from niche_presets import NICHE_IDS, get_niche_preset
     from svg_art_director import (
@@ -49,7 +55,13 @@ except ImportError:
         generate_procedural_scene_svg,
         sanitize_custom_svg,
     )
-    from content_filters import CONTENT_TYPES, VOICE_GENDERS, apply_filters_to_storyboard
+    from content_filters import (
+        BRAND_SENTINEL,
+        CONTENT_TYPES,
+        VOICE_GENDERS,
+        apply_filters_to_storyboard,
+        finalize_brand,
+    )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 TRENDS_DIR = ROOT_DIR / "01_trends"
@@ -1707,6 +1719,7 @@ def main() -> None:
     parser.add_argument("--type", dest="content_type", type=str, default="", choices=["", *CONTENT_TYPES])
     parser.add_argument("--subtype", type=str, default="", help="Subtype for --type (see content_filters.py)")
     parser.add_argument("--voice", dest="voice_gender", type=str, default="auto", choices=list(VOICE_GENDERS))
+    parser.add_argument("--brand", type=str, default=None, help="Tips: brand to mention (empty = neutral)")
     args = parser.parse_args()
 
     ref_url = sanitize_ref_url(args.ref or args.url)
@@ -1756,6 +1769,13 @@ def main() -> None:
         f"{len(trend_data['public_questions'])} Autocomplete queries"
     )
 
+    # Tips are neutral unless --brand is given: build with a sentinel and
+    # rewrite it after the storyboard exists (see content_filters.finalize_brand).
+    tips_brand: str | None = None
+    if args.content_type == "tips":
+        tips_brand = clean_text(args.brand or "")
+        trend_data["brand_name"] = BRAND_SENTINEL
+
     trend_path = TRENDS_DIR / "latest_trend.json"
     trend_path.write_text(json.dumps(trend_data, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[00_fetch_trends] Saved trend data -> {trend_path}")
@@ -1768,6 +1788,8 @@ def main() -> None:
         video_format=args.video_format,
         requested_theme=args.theme,
     )
+    if tips_brand is not None:
+        finalize_brand(storyboard, tips_brand)
     if args.content_type:
         apply_filters_to_storyboard(
             storyboard,

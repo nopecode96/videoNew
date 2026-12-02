@@ -65,6 +65,22 @@ class ContentFilterTests(unittest.TestCase):
         self.assertEqual(sb["scenes"][1]["scene_type"], "kinetic_hook")
         self.assertEqual(sb["scenes"][0]["scene_type"], "character_story")
 
+    def test_tips_brand_neutral_and_custom(self):
+        sb = {
+            "scenes": [{"narration": "Lewat __BRAND__, semua tertata.", "headline": "Solusi Modern di __BRAND__",
+                        "compare_after": {"title": "Dengan __BRAND__", "items": []}}],
+            "social_metadata": {"cta": "Cek link di bio buat intip __BRAND__, atau komen 'MAU'!"},
+        }
+        import copy
+        neutral = cf.finalize_brand(copy.deepcopy(sb), "")
+        text = str(neutral)
+        self.assertNotIn("__BRAND__", text)
+        self.assertEqual(neutral["brand_name"], "")
+        self.assertEqual(neutral["scenes"][0]["headline"], "Solusi yang Lebih Modern")
+        self.assertEqual(neutral["scenes"][0]["compare_after"]["title"], "Alur Terstruktur")
+        branded = cf.finalize_brand(copy.deepcopy(sb), "locallytrip.com")
+        self.assertEqual(branded["scenes"][0]["headline"], "Solusi Modern di locallytrip.com")
+
 
 if __name__ == "__main__":
     unittest.main()

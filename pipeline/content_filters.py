@@ -303,6 +303,58 @@ def build_cast(spec: dict[str, Any], voice_gender: str, seed: int) -> list[dict[
     return cast
 
 
+# ---------------------------------------------------------------------------
+# Brand handling for tips (neutral by default, optional --brand)
+# ---------------------------------------------------------------------------
+
+BRAND_SENTINEL = "__BRAND__"
+
+# Ordered rewrites of the local template phrases that mention the brand.
+_NEUTRAL_REWRITES: list[tuple[str, str]] = [
+    (r"\s*(jadi alur rapi )?bersama __BRAND__", r" jadi alur yang lebih rapi"),
+    (r"Lewat __BRAND__, ", "Dengan alur yang tepat, "),
+    (r"Solusi Modern di __BRAND__", "Solusi yang Lebih Modern"),
+    (r"Cukup bagikan satu link __BRAND__, ", "Cukup satu langkah sederhana, "),
+    (r"^Dengan __BRAND__$", "Alur Terstruktur"),
+    (r"Coba praktikkan lewat __BRAND__ sekarang\.", "Coba praktikkan mulai sekarang."),
+    (r"Cek selengkapnya di __BRAND__ hari ini!", "Simpan video ini & praktikkan hari ini!"),
+    (r"Dengan tampilan rapi di __BRAND__, ", "Dengan alur yang rapi, "),
+    (r"Cek link lengkap __BRAND__ di deskripsi & ", ""),
+    (r"Cek link di bio buat intip __BRAND__, atau ", "Simpan dulu video ini, atau "),
+    (r"(lewat|di|pakai|bersama|dengan) __BRAND__", r"\1 cara ini"),
+    (r"__BRAND__", "cara ini"),
+]
+
+
+def _rewrite(value: Any, brand: str) -> Any:
+    import re
+
+    if isinstance(value, str):
+        if BRAND_SENTINEL not in value:
+            return value
+        if brand:
+            return value.replace(BRAND_SENTINEL, brand)
+        out = value
+        for pat, rep in _NEUTRAL_REWRITES:
+            out = re.sub(pat, rep, out)
+        out = re.sub(r"\s{2,}", " ", out).strip()
+        return out[:1].upper() + out[1:] if out else out
+    if isinstance(value, list):
+        return [_rewrite(v, brand) for v in value]
+    if isinstance(value, dict):
+        return {k: _rewrite(v, brand) for k, v in value.items()}
+    return value
+
+
+def finalize_brand(storyboard: dict[str, Any], brand: str) -> dict[str, Any]:
+    """Replace the brand sentinel with `brand`, or neutral wording when empty."""
+    for key in ("scenes", "social_metadata", "title", "promo_badge"):
+        if key in storyboard:
+            storyboard[key] = _rewrite(storyboard[key], brand)
+    storyboard["brand_name"] = brand
+    return storyboard
+
+
 def apply_filters_to_storyboard(
     storyboard: dict[str, Any],
     *,

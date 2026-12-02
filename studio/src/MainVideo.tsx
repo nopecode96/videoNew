@@ -225,7 +225,8 @@ export const MainVideo: React.FC<MainVideoProps> = ({
       </Series>
 
       <TopProgressBar theme={theme} />
-      {storyboard.mode !== "storytelling" && (
+      {storyboard.mode !== "storytelling" &&
+        !(storyboard.content_type === "tips" && !storyboard.brand_name) && (
         <BrandWatermark
           brandName={storyboard.brand_name || "etalase.online"}
           theme={theme}

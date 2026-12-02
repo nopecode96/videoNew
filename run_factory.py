@@ -202,6 +202,12 @@ def main() -> None:
         choices=["", *ORIENTATION_TO_FORMAT],
         help="Ukuran video: portrait (1080x1920) | landscape (1920x1080); menimpa --format",
     )
+    parser.add_argument(
+        "--brand",
+        type=str,
+        default="",
+        help="Khusus --type tips: brand yang disebut di video (kosong = tips netral tanpa brand)",
+    )
     args = parser.parse_args()
 
     if args.orientation:
@@ -267,6 +273,8 @@ def main() -> None:
         step0_cmd.extend(
             ["--type", args.content_type, "--subtype", args.subtype, "--voice", args.voice_gender]
         )
+        if args.content_type == "tips":
+            step0_cmd.extend(["--brand", args.brand])
     run_step(step0_cmd, ROOT_DIR, "00_fetch_trends (Scrape & Storyboard)")
 
     # Step 2: Generate voiceover + word-level timestamps
