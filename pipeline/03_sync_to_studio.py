@@ -26,6 +26,8 @@ def clear_generated_files(target_dir: Path, keep_names: set[str] | None = None) 
             continue
         if item.is_file():
             item.unlink()
+        elif item.is_dir():
+            shutil.rmtree(item)
 
 
 def sync_assets() -> None:
@@ -52,6 +54,16 @@ def sync_assets() -> None:
     for bg_file in sorted(ASSETS_DIR.glob("bg_*.png")):
         shutil.copy2(bg_file, STUDIO_ASSETS_DIR / bg_file.name)
         synced_assets.append(bg_file.name)
+
+    comic_panels_src = ASSETS_DIR / "comic_panels"
+    if comic_panels_src.exists() and comic_panels_src.is_dir():
+        panel_files = sorted(p for p in comic_panels_src.iterdir() if p.is_file() and p.name != ".gitkeep")
+        if panel_files:
+            dest_comic_dir = STUDIO_ASSETS_DIR / "comic_panels"
+            dest_comic_dir.mkdir(parents=True, exist_ok=True)
+            for pf in panel_files:
+                shutil.copy2(pf, dest_comic_dir / pf.name)
+            synced_assets.append(f"comic_panels({len(panel_files)})")
 
     storyboard = SCRIPTS_DIR / "storyboard.json"
     subtitles = ASSETS_DIR / "subtitles.json"

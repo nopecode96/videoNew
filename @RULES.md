@@ -22,7 +22,9 @@
   --ref "https://rafa.etalase.online" \
   --output "04_final_video/rafa_v1.mp4"
 ```
-- `--mode`: `promosi` | `storytelling` (default: `promosi`).
+- `--mode`: `promosi` | `storytelling` | `comic_story` (default: `promosi`).
+- `--comic-url`: Opsional (untuk `--mode comic_story`) — URL episode Webtoon/komik untuk diekstrak & dipotong panel vertikalnya otomatis ke `03_assets/comic_panels/`.
+- `--comic-dir`: Opsional (untuk `--mode comic_story`) — path folder lokal berisi panel komik (`.png`/`.jpg`/`.webp`) yang diurutkan otomatis.
 - `--niche`: Salah satu dari 15 preset di `pipeline/niche_presets.py`:
   `umum`, `promosi_website`, `promosi_product`, `cerita_percintaan`, `cerita_keluarga`, `cerita_kehidupan`, `cerita_horor`, `cerita_bebas`, `tips_umkm`, `tips_affiliate`, `tips_antigravity`, `tips_claude`, `tips_antar_pria`, `tips_antar_wanita`, `tips_cinta`.
 - `--format`: `tiktok` (`1080x1920`) | `youtube` (`1920x1080`).
@@ -86,14 +88,15 @@ File `02_scripts/storyboard.json` (disinkronkan ke `studio/public/data/storyboar
 ```
 
 ### Daftar `scene_type` Tersedia
-1. `generative_art` — **Generative SVG & Dynamic Layout Engine** (`GenerativeArtScene.tsx`), merender kode `custom_svg` unik per adegan dengan `motion_primitives` dan 6 `layout_variant` non-kotak (`full_bleed_cinema`, `comic_panels`, `pov_first_person`, `kinetic_editorial`, `diary_note`, `split_silhouette`). Mode `storytelling` otomatis menyembunyikan `BrandWatermark` & badge tema untuk tampilan *full-bleed* sinematik.
-2. `kinetic_hook` — Tipografi hook tebal dengan animasi `spring` per kata + garis aksen SVG menggambar otomatis.
-3. `story_2d` — Ilustrasi vektor SVG 2D (`night_building`, `busy_workspace`, `creator_desk`, `delivery_motion`, `mobile_showcase`), mendukung efek horor gelap & `<PseudoImageToVideo />` saat `has_product_cutout` aktif.
-4. `product_hero` — Adegan showcase utama dengan komponen `<PseudoImageToVideo />` untuk menghidupkan `product_cutout.png` (3D tilt, float, glossy shimmer, bokeh glow).
-5. `chat_sim` — Simulasi chat WhatsApp/DM dengan typing indicator & gelembung berurutan disertai SFX `pop.wav`.
-6. `device_mockup` — Bingkai smartphone modern dengan auto-scroll screenshot halaman target (`mockup.png`).
-7. `split_compare` — Perbandingan **Sebelum** (silang merah animatif) vs **Sesudah** (centang hijau animatif).
-8. `stat_chart` — Counter angka statistik naik otomatis + grafik batang SVG bertumbuh disertai SFX `ding.wav`.
+1. `comic_motion` — **Comic / Webtoon Storytelling Engine** (`ComicMotionScene.tsx`), merender panel komik (`03_assets/comic_panels/panel_XX.png`) dengan *dynamic blurred & darkened ambient backdrop* penuh layar, animasi kamera sinematik (`zoom_face`, `pan_down`, `zoom_out`, `dramatic_shake`), transisi masuk *scale + fade* + `whoosh.wav` volume rendah, serta narasi rangkuman cerita berbasis Gemini Vision multimodal (model dari `GEMINI_MODEL`, default `gemini-3.8-flash`).
+2. `generative_art` — **Generative SVG & Dynamic Layout Engine** (`GenerativeArtScene.tsx`), merender kode `custom_svg` unik per adegan dengan `motion_primitives` dan 6 `layout_variant` non-kotak (`full_bleed_cinema`, `comic_panels`, `pov_first_person`, `kinetic_editorial`, `diary_note`, `split_silhouette`). Mode `storytelling` otomatis menyembunyikan `BrandWatermark` & badge tema untuk tampilan *full-bleed* sinematik.
+3. `kinetic_hook` — Tipografi hook tebal dengan animasi `spring` per kata + garis aksen SVG menggambar otomatis.
+4. `story_2d` — Ilustrasi vektor SVG 2D (`night_building`, `busy_workspace`, `creator_desk`, `delivery_motion`, `mobile_showcase`), mendukung efek horor gelap & `<PseudoImageToVideo />` saat `has_product_cutout` aktif.
+5. `product_hero` — Adegan showcase utama dengan komponen `<PseudoImageToVideo />` untuk menghidupkan `product_cutout.png` (3D tilt, float, glossy shimmer, bokeh glow).
+6. `chat_sim` — Simulasi chat WhatsApp/DM dengan typing indicator & gelembung berurutan disertai SFX `pop.wav`.
+7. `device_mockup` — Bingkai smartphone modern dengan auto-scroll screenshot halaman target (`mockup.png`).
+8. `split_compare` — Perbandingan **Sebelum** (silang merah animatif) vs **Sesudah** (centang hijau animatif).
+9. `stat_chart` — Counter angka statistik naik otomatis + grafik batang SVG bertumbuh disertai SFX `ding.wav`.
 
 ### Daftar `theme_id` & `voice_id`
 - `midnight_gold` — Navy-hitam mewah, aksen emas hangat, pola titik, subtitle `pill`.
@@ -165,4 +168,27 @@ Lapisan filter di atas 15 preset niche (`pipeline/content_filters.py`). Alur tet
 - Field storyboard baru: `content_type`, `content_subtype`, `content_label`, `voice_gender`, `orientation`, `cast[]`; per adegan: `pattern_variant`, `pattern_seed`, `frame_shape`, `character_poses`, `character_overlay`.
 - `scene_type: "character_story"` (`CharacterScene.tsx`): karakter SVG `CharacterRig2D` (warna kulit/rambut/baju, mulut bicara, pose `present`/`explain`) dalam jendela berbentuk `arch|circle|diagonal|blob|ticket|full`.
 - `PatternLayer.tsx`: 10 pola prosedural (`dots_orbit`, `wave_bands`, `triangle_rain`, `halftone_burst`, `blob_drift`, `confetti`, `concentric_rings`, `zigzag_stripes`, `hex_grid`, `star_sparkle`) yang tidak berulang berturut-turut dalam satu video.
+- **Mode `comic_story` (Webtoon / Comic Storytelling):**
+  - Alur eksekusi: `02_capture_assets.py` (ekstrak/potong panel + SFX) -> `00_fetch_trends.py` (Gemini Vision membaca panel atau fallback lokal) -> `01_gen_voice.py` -> `03_sync_to_studio.py` (`studio/public/assets/comic_panels/`) -> Remotion render `MainVideo`.
+  - Ekstraksi Webtoon: Playwright (User-Agent browser normal + `Referer: https://www.webtoons.com/`) menggulir halaman agar *lazy-loaded images* termuat, mengunduh semua strip episode, Pillow memotong strip di garis pemisah polos putih/hitam, lalu dipilih 8–12 panel yang **tersebar merata dari awal sampai akhir episode** (agar video menjadi rangkuman utuh) ke `03_assets/comic_panels/`. Strip mentah yang dipakai (maks. 12) disimpan di `03_assets/raw_panels/`. `--comic-dir` dengan lebih dari 12 gambar juga dipilih merata.
+  - Narasi: Gemini Vision diminta menulis **rangkuman cerita** (pembuka, konflik, klimaks, penutup + hook), bukan membacakan ulang dialog; tiap panel mendapat `camera_focus` dan `ambience_track` (`romantic_warm.wav` | `melancholy_rain.wav` | `horror_cinematic.wav`). Jumlah panel per video: TikTok 10, YouTube 12.
+  - Model Gemini bisa diatur di `.env`: `GEMINI_MODEL` (default `gemini-3.8-flash`) dan `GEMINI_FALLBACK_MODELS` (default `gemini-2.5-flash,gemini-2.0-flash`). Model yang 404/kuota habis (429) dilewati ke model berikutnya. Tanpa `GEMINI_API_KEY` (atau jika semua gagal) dipakai fallback narasi lokal berurutan, tetap Rp 0.
+  - Selalu tampilkan peringatan kredit/hak cipta kreator asli di log terminal dan metadata caption.
+  - Contoh perintah lengkap:
+    ```bash
+    .venv/bin/python run_factory.py \
+      --mode comic_story \
+      --niche cerita_percintaan \
+      --format tiktok \
+      --comic-url "https://www.webtoons.com/id/romance/part-time-couple/ep-1/viewer?title_no=8849&episode_no=1" \
+      --output "04_final_video/webtoon_story_v1.mp4"
+
+    # Atau dari folder panel komik lokal:
+    .venv/bin/python run_factory.py \
+      --mode comic_story \
+      --niche cerita_percintaan \
+      --format tiktok \
+      --comic-dir "03_assets/my_comic_panels" \
+      --output "04_final_video/local_comic_v1.mp4"
+    ```
 - Tes: `python -m unittest discover -s tests`.

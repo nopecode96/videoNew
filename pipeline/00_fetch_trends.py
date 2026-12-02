@@ -4,13 +4,15 @@
 Universal Multi-Format & Multi-Niche content researcher and storyboard generator.
 Supports --mode (promosi|storytelling), --niche (11 presets), --format (tiktok|youtube),
 --ref / --url (website or TikTok public oEmbed/metadata), and --topic.
-Uses Gemini 3.8 Flash Structured JSON Output when GEMINI_API_KEY is available, with
+Uses Gemini (model from GEMINI_MODEL, default gemini-3.8-flash) Structured JSON Output when GEMINI_API_KEY is available, with
 automatic fallback to the local Creative Angle Matrix.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import math
 import os
@@ -23,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
+from PIL import Image
 
 try:
     from pipeline.niche_presets import NICHE_IDS, get_niche_preset
@@ -66,13 +69,21 @@ except ImportError:
 ROOT_DIR = Path(__file__).resolve().parent.parent
 TRENDS_DIR = ROOT_DIR / "01_trends"
 SCRIPTS_DIR = ROOT_DIR / "02_scripts"
+ASSETS_DIR = ROOT_DIR / "03_assets"
+COMIC_PANELS_DIR = ASSETS_DIR / "comic_panels"
+COMIC_META_FILE = ASSETS_DIR / "comic_meta.json"
 HISTORY_FILE = TRENDS_DIR / "history.json"
 
-GEMINI_ENDPOINT = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-3.8-flash:generateContent"
-)
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
+# Model names are configurable via .env so a renamed/retired model never breaks the pipeline:
+#   GEMINI_MODEL=gemini-3.8-flash
+#   GEMINI_FALLBACK_MODELS=gemini-2.5-flash,gemini-2.0-flash
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+# Comic recap: how many story panels go into one video (spread across the whole episode)
+COMIC_PANEL_LIMITS = {"tiktok": 10, "youtube": 12}
 VALID_SCENE_TYPES = (
+    "comic_motion",
     "generative_art",
     "dynamic_ad",
     "kinetic_hook",
@@ -83,6 +94,8 @@ VALID_SCENE_TYPES = (
     "split_compare",
     "stat_chart",
 )
+VALID_CAMERA_FOCUSES = ("zoom_face", "pan_down", "zoom_out", "dramatic_shake")
+VALID_COMIC_AMBIENCES = ("romantic_warm.wav", "melancholy_rain.wav", "horror_cinematic.wav")
 VALID_SFX = ("whoosh", "pop", "ding")
 VALID_THEMES = (
     "midnight_gold",
@@ -135,7 +148,59 @@ VALID_AMBIENTS = (
     "none",
 )
 VALID_FORMATS = ("tiktok", "youtube")
-VALID_MODES = ("promosi", "storytelling")
+VALID_MODES = ("promosi", "storytelling", "comic_story")
+
+def gemini_model_candidates() -> list[str]:
+    """Primary model from GEMINI_MODEL, then GEMINI_FALLBACK_MODELS (comma separated), de-duplicated."""
+    primary = os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    raw_fallbacks = os.getenv("GEMINI_FALLBACK_MODELS", "")
+    fallbacks = [m.strip() for m in raw_fallbacks.split(",") if m.strip()] or list(DEFAULT_GEMINI_FALLBACK_MODELS)
+    out: list[str] = []
+    for model in [primary, *fallbacks]:
+        if model not in out:
+            out.append(model)
+    return out
+
+
+def gemini_endpoint(model: str) -> str:
+    return f"{GEMINI_API_BASE}{model}:generateContent"
+
+
+def post_gemini(payload: dict, api_key: str, timeout: int = 35) -> tuple[dict, str]:
+    """
+    POST a generateContent payload, trying each configured model in order.
+    404 (model not found), a persistent 429 (free-tier quota for that model) or a persistent 500/503
+    (model overloaded) moves on to the next model; any other error is raised so the caller can use its local fallback.
+    Returns (response_json, model_used).
+    """
+    last_error = "no Gemini model configured"
+    for model in gemini_model_candidates():
+        resp = None
+        for attempt in range(2):
+            resp = requests.post(
+                gemini_endpoint(model),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                json=payload,
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                return resp.json(), model
+            if resp.status_code in (429, 503) and attempt == 0:
+                time.sleep(2.0)
+                continue
+            break
+        assert resp is not None
+        last_error = f"{model}: HTTP {resp.status_code}: {resp.text[:200]}"
+        if resp.status_code in (404, 429, 500, 503):
+            print(f"[00_fetch_trends] Gemini model '{model}' tidak tersedia/limit ({resp.status_code}); coba model berikutnya.")
+            continue
+        raise RuntimeError(last_error)
+    raise RuntimeError(last_error)
+
+
+def comic_panel_limit(video_format: str, available: int) -> int:
+    return max(0, min(available, COMIC_PANEL_LIMITS.get(video_format, 10)))
+
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -1565,25 +1630,8 @@ def generate_storyboard_with_gemini(
         },
     }
 
-    resp = None
-    for attempt in range(2):
-        resp = requests.post(
-            GEMINI_ENDPOINT,
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-            json=payload,
-            timeout=35,
-        )
-        if resp.status_code == 200:
-            break
-        if resp.status_code in (429, 503) and attempt == 0:
-            time.sleep(2.0)
-            continue
-        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-
-    if resp is None or resp.status_code != 200:
-        raise RuntimeError("Gemini request did not succeed")
-
-    body = resp.json()
+    body, model_used = post_gemini(payload, api_key, timeout=35)
+    print(f"[00_fetch_trends] Gemini model dipakai: {model_used}")
     text_out = (
         body.get("candidates", [{}])[0]
         .get("content", {})
@@ -1663,6 +1711,448 @@ def resolve_theme_with_history(
     return chosen
 
 
+def _comic_natural_sort_key(path: Path) -> list[int | str]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", path.name)]
+
+
+def _load_comic_panels_and_meta() -> tuple[list[Path], dict]:
+    meta: dict = {}
+    if COMIC_META_FILE.exists():
+        try:
+            loaded = json.loads(COMIC_META_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+
+    panels: list[Path] = []
+    if COMIC_PANELS_DIR.exists():
+        panels = sorted(
+            [
+                p
+                for p in COMIC_PANELS_DIR.iterdir()
+                if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+            ],
+            key=_comic_natural_sort_key,
+        )
+    return panels, meta
+
+
+def _default_comic_ambience(niche: str, title_hint: str) -> str:
+    txt = f"{niche} {title_hint}".lower()
+    if "horor" in niche or any(k in txt for k in ("horor", "hantu", "mist", "seram", "malam", "ketukan")):
+        return "horror_cinematic.wav"
+    if niche in ("cerita_kehidupan", "tips_antar_pria") or any(k in txt for k in ("hujan", "sedih", "galau", "perjuangan")):
+        return "melancholy_rain.wav"
+    return "romantic_warm.wav"
+
+
+def _encode_panel_jpeg_b64(panel_path: Path, max_dim: int = 1024) -> tuple[str, int, int]:
+    """Encode panel image into JPEG base64 capped at max_dim while returning natural (width, height)."""
+    with Image.open(panel_path) as im:
+        rgb = im.convert("RGB")
+        orig_w, orig_h = rgb.size
+        resized = rgb.copy()
+        if max(orig_w, orig_h) > max_dim:
+            resized.thumbnail((max_dim, max_dim))
+        buf = io.BytesIO()
+        resized.save(buf, format="JPEG", quality=84)
+        return base64.b64encode(buf.getvalue()).decode("ascii"), orig_w, orig_h
+
+
+def _gemini_comic_response_schema() -> dict:
+    return {
+        "type": "OBJECT",
+        "properties": {
+            "title": {"type": "STRING"},
+            "theme_id": {"type": "STRING", "enum": list(VALID_THEMES)},
+            "voice_id": {"type": "STRING", "enum": list(VALID_VOICES)},
+            "story_mood": {"type": "STRING", "enum": list(VALID_STORY_MOODS)},
+            "ambience_track": {"type": "STRING", "enum": list(VALID_COMIC_AMBIENCES)},
+            "social_metadata": {
+                "type": "OBJECT",
+                "properties": {
+                    "hook_caption": {"type": "STRING"},
+                    "body_caption": {"type": "STRING"},
+                    "cta": {"type": "STRING"},
+                    "hashtags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "seo_keywords": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+                "required": ["hook_caption", "body_caption", "cta", "hashtags", "seo_keywords"],
+            },
+            "scenes": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "panel_file": {"type": "STRING"},
+                        "narration": {"type": "STRING"},
+                        "headline": {"type": "STRING"},
+                        "subheadline": {"type": "STRING"},
+                        "camera_focus": {"type": "STRING", "enum": list(VALID_CAMERA_FOCUSES)},
+                        "ambience_track": {"type": "STRING", "enum": list(VALID_COMIC_AMBIENCES)},
+                        "sfx": {"type": "STRING", "enum": list(VALID_SFX)},
+                        "duration_frames": {"type": "INTEGER"},
+                    },
+                    "required": [
+                        "panel_file",
+                        "narration",
+                        "headline",
+                        "camera_focus",
+                        "ambience_track",
+                        "sfx",
+                        "duration_frames",
+                    ],
+                },
+            },
+        },
+        "required": ["title", "ambience_track", "voice_id", "social_metadata", "scenes"],
+    }
+
+
+def build_comic_fallback_storyboard(
+    panel_paths: list[Path],
+    comic_meta: dict,
+    trend: dict,
+    topic: str | None,
+    niche: str,
+    video_format: str,
+) -> dict:
+    """Sequential fallback generator when GEMINI_API_KEY is absent or fails."""
+    if not panel_paths:
+        raise FileNotFoundError(
+            f"Tidak ada panel komik di {COMIC_PANELS_DIR}. Jalankan 02_capture_assets.py --comic-url / --comic-dir dulu."
+        )
+
+    preset = get_niche_preset(niche)
+    selected = panel_paths[: comic_panel_limit(video_format, len(panel_paths))]
+
+    series_title = clean_text(str(comic_meta.get("series_title") or ""))
+    episode_title = clean_text(str(comic_meta.get("episode_title") or ""))
+    author = clean_text(str(comic_meta.get("author") or ""))
+    title = clean_text(topic or episode_title or series_title or preset["label"])
+    default_amb = _default_comic_ambience(niche, title)
+
+    audio_profile = dict(preset["audio_profile"])
+    audio_profile["ambience_track"] = default_amb
+    voice_id = audio_profile["voice"]
+
+    n_panels = len(selected)
+    focus_cycle = ("zoom_out", "zoom_face", "pan_down", "dramatic_shake")
+    climax_indices = (
+        {max(3, n_panels // 2), n_panels - 1}
+        if n_panels >= 6
+        else ({n_panels - 1} if n_panels >= 4 else ({2} if n_panels == 3 else set()))
+    )
+    scenes: list[dict] = []
+    cursor_frame = 0
+    climax_count = 0
+    middle_count = 0
+
+    for idx, panel_path in enumerate(selected, start=1):
+        with Image.open(panel_path) as im:
+            pw, ph = im.size
+        is_tall = ph > pw * 1.18
+
+        if idx == 1:
+            camera_focus = "zoom_out" if not is_tall else "pan_down"
+            beat_head = f"Awal Cerita: {short_phrase(title, 5, 'Babak Pembuka')}"
+            narration = (
+                f"Di awal cerita {short_phrase(title, 6, 'episode ini')}, suasana tampak tenang... "
+                "tapi tatapan mata itu seperti menyimpan sesuatu yang belum terucap."
+            )
+        elif idx == n_panels:
+            camera_focus = "zoom_out"
+            beat_head = "Akhir Adegan"
+            narration = (
+                "Momen penutup ini bikin penasaran... kira-kira apa keputusan mereka "
+                "di adegan selanjutnya? Tulis pendapatmu di kolom komentar."
+            )
+        elif idx in climax_indices:
+            camera_focus = "dramatic_shake"
+            beat_head = f"Titik Ketegangan #{idx}"
+            climax_lines = (
+                "Tepat di detik itu, semuanya terasa berubah... ekspresi mereka langsung menangkap "
+                "ketegangan yang sulit disembunyikan.",
+                "Lalu datang momen yang paling bikin deg-degan... satu kalimat, dan suasananya tidak lagi sama.",
+            )
+            narration = climax_lines[climax_count % len(climax_lines)]
+            climax_count += 1
+        else:
+            camera_focus = "pan_down" if is_tall else focus_cycle[idx % len(focus_cycle)]
+            # Distinct lines in order: no sentence repeats within one video (up to 8 middle beats)
+            templates = [
+                "Pelan-pelan, percakapan kecil ini mulai membuka isi hati yang sebenarnya...",
+                "Perhatikan detail ekspresinya... ada rasa canggung, sekaligus harapan yang diam-diam tumbuh di sela dialog.",
+                "Dari sudut pandang ini, kita mulai mengerti kenapa pilihan tadi terasa begitu berat... semuanya saling terhubung.",
+                "Suasana makin intens, setiap tatapan terasa membawa cerita tersendiri yang bikin ikut terbawa perasaan.",
+                "Ada jarak yang tak terlihat di antara mereka... dekat, tapi seperti masih saling menebak.",
+                "Hal kecil yang tadi terlihat biasa, ternyata jadi petunjuk penting untuk babak berikutnya.",
+                "Di balik senyum itu, ada keraguan yang belum berani diucapkan...",
+                "Waktu seperti melambat, dan setiap kata terasa punya arti yang lebih dalam.",
+            ]
+            narration = templates[middle_count % len(templates)]
+            middle_count += 1
+            beat_head = f"Panel {idx}"
+
+        dur_frames = 135 if video_format == "tiktok" else 165
+        scenes.append(
+            {
+                "id": f"scene_{idx:02d}",
+                "scene_type": "comic_motion",
+                "comic_panel": f"assets/comic_panels/{panel_path.name}",
+                "panel_width": pw,
+                "panel_height": ph,
+                "camera_focus": camera_focus,
+                "ambience_track": default_amb,
+                "narration": narration,
+                "headline": beat_head,
+                "subheadline": series_title or f"Panel {idx} dari {n_panels}",
+                "bullets": [],
+                "theme_color": preset["accent_color"],
+                "bg_prompt": "",
+                "sfx": "whoosh",
+                "duration_frames": dur_frames,
+                "start_frame": cursor_frame,
+            }
+        )
+        cursor_frame += dur_frames
+
+    source_url = clean_text(str(comic_meta.get("source_url") or trend.get("source_url") or ""))
+    credit_line = f"Kredit karya asli: {series_title or title}" + (f" oleh {author}." if author else ".")
+    social_meta = build_social_metadata(trend, niche, video_format, title)
+    social_meta["body_caption"] = f"{social_meta['body_caption']} {credit_line}".strip()
+    if "#webtoonindonesia" not in [t.lower() for t in social_meta["hashtags"]]:
+        social_meta["hashtags"] = (["#webtoonindonesia", "#recapkomik"] + social_meta["hashtags"])[:8]
+
+    width, height = (1920, 1080) if video_format == "youtube" else (1080, 1920)
+    return {
+        "title": title,
+        "source_url": source_url,
+        "brand_name": series_title or "Webtoon Recap",
+        "mode": "comic_story",
+        "niche": niche,
+        "format": video_format,
+        "fps": 30,
+        "width": width,
+        "height": height,
+        "total_duration_frames": cursor_frame,
+        "theme_id": preset["default_theme"],
+        "voice_id": voice_id,
+        "voice_rate": audio_profile["rate"],
+        "audio_profile": audio_profile,
+        "story_mood": preset["story_mood"],
+        "ambient_sound": default_amb,
+        "is_horror": bool(preset["is_horror"] or default_amb == "horror_cinematic.wav"),
+        "comic_source": {
+            "series_title": series_title,
+            "episode_title": episode_title,
+            "author": author,
+            "source_url": source_url,
+        },
+        "social_metadata": social_meta,
+        "scenes": scenes,
+    }
+
+
+def _normalize_comic_gemini_storyboard(
+    raw_sb: dict,
+    panel_paths: list[Path],
+    fallback: dict,
+    niche: str,
+    video_format: str,
+) -> dict:
+    raw_scenes = raw_sb.get("scenes")
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise ValueError("Gemini comic response missing scenes array")
+
+    panel_map = {p.name: p for p in panel_paths}
+    preset = get_niche_preset(niche)
+    normalized_scenes: list[dict] = []
+    cursor_frame = 0
+
+    for idx, panel_path in enumerate(panel_paths, start=1):
+        item = raw_scenes[idx - 1] if idx - 1 < len(raw_scenes) and isinstance(raw_scenes[idx - 1], dict) else {}
+        matched_name = clean_text(str(item.get("panel_file", "")))
+        chosen_path = panel_map.get(matched_name, panel_path)
+
+        with Image.open(chosen_path) as im:
+            pw, ph = im.size
+
+        fb_scene = fallback["scenes"][min(idx - 1, len(fallback["scenes"]) - 1)]
+        narration = clean_text(str(item.get("narration", ""))) or fb_scene["narration"]
+        headline = clean_text(str(item.get("headline", ""))) or fb_scene["headline"]
+        subheadline = clean_text(str(item.get("subheadline", ""))) or fb_scene["subheadline"]
+
+        camera_focus = item.get("camera_focus", fb_scene["camera_focus"])
+        if camera_focus not in VALID_CAMERA_FOCUSES:
+            camera_focus = fb_scene["camera_focus"]
+
+        amb_track = item.get("ambience_track", fb_scene["ambience_track"])
+        if amb_track not in VALID_COMIC_AMBIENCES:
+            amb_track = fallback["ambient_sound"]
+
+        sfx = item.get("sfx", "whoosh")
+        if sfx not in VALID_SFX:
+            sfx = "whoosh"
+
+        dur_frames = int(item.get("duration_frames") or (135 if video_format == "tiktok" else 165))
+        dur_frames = max(90, min(240, dur_frames))
+
+        normalized_scenes.append(
+            {
+                "id": f"scene_{idx:02d}",
+                "scene_type": "comic_motion",
+                "comic_panel": f"assets/comic_panels/{chosen_path.name}",
+                "panel_width": pw,
+                "panel_height": ph,
+                "camera_focus": camera_focus,
+                "ambience_track": amb_track,
+                "narration": narration,
+                "headline": headline,
+                "subheadline": subheadline,
+                "bullets": [],
+                "theme_color": preset["accent_color"],
+                "bg_prompt": "",
+                "sfx": "whoosh",
+                "duration_frames": dur_frames,
+                "start_frame": cursor_frame,
+            }
+        )
+        cursor_frame += dur_frames
+
+    top_amb = raw_sb.get("ambience_track", fallback["ambient_sound"])
+    if top_amb not in VALID_COMIC_AMBIENCES:
+        top_amb = fallback["ambient_sound"]
+
+    audio_profile = dict(fallback["audio_profile"])
+    audio_profile["ambience_track"] = top_amb
+
+    voice_id = raw_sb.get("voice_id", fallback["voice_id"])
+    if voice_id not in VALID_VOICES:
+        voice_id = fallback["voice_id"]
+    if niche not in ("cerita_horor", "cerita_percintaan", "cerita_keluarga", "tips_cinta"):
+        audio_profile["voice"] = voice_id
+    else:
+        voice_id = audio_profile["voice"]
+
+    theme_id = raw_sb.get("theme_id", fallback["theme_id"])
+    if theme_id not in VALID_THEMES:
+        theme_id = fallback["theme_id"]
+
+    story_mood = raw_sb.get("story_mood", fallback["story_mood"])
+    if story_mood not in VALID_STORY_MOODS:
+        story_mood = fallback["story_mood"]
+
+    out = dict(fallback)
+    out.update(
+        {
+            "title": clean_text(str(raw_sb.get("title", ""))) or fallback["title"],
+            "theme_id": theme_id,
+            "voice_id": voice_id,
+            "voice_rate": audio_profile["rate"],
+            "audio_profile": audio_profile,
+            "story_mood": story_mood,
+            "ambient_sound": top_amb,
+            "is_horror": bool(preset["is_horror"] or top_amb == "horror_cinematic.wav"),
+            "total_duration_frames": cursor_frame,
+            "social_metadata": _normalize_social_metadata(
+                raw_sb.get("social_metadata"), fallback["social_metadata"]
+            ),
+            "scenes": normalized_scenes,
+        }
+    )
+    return out
+
+
+def generate_comic_storyboard_with_gemini(
+    panel_paths: list[Path],
+    comic_meta: dict,
+    trend: dict,
+    topic: str | None,
+    api_key: str,
+    niche: str,
+    video_format: str,
+) -> dict:
+    """Send the selected comic panels to Gemini Vision (model from GEMINI_MODEL) in one multimodal request."""
+    selected_panels = panel_paths[: comic_panel_limit(video_format, len(panel_paths))]
+    if not selected_panels:
+        raise FileNotFoundError(f"Tidak ada panel komik di {COMIC_PANELS_DIR}.")
+
+    fallback = build_comic_fallback_storyboard(selected_panels, comic_meta, trend, topic, niche, video_format)
+    preset = get_niche_preset(niche)
+
+    system_prompt = (
+        "Kamu adalah pencerita (storyteller) video recap komik/webtoon berbahasa Indonesia yang sangat ekspresif.\n"
+        f"Niche: {preset['label']} ({niche}) | Format: {video_format}\n"
+        f"Gaya Bahasa: {preset['style_instruction']}\n"
+        "Tugasmu mengamati ekspresi karakter, bahasa tubuh, dialog/teks di dalam balon kata, pencahayaan, dan alur visual "
+        "dari panel komik yang dikirimkan secara berurutan (panel diambil merata dari awal sampai akhir episode), "
+        "lalu menyusun RANGKUMAN CERITA episode tersebut sebagai naskah video recap yang hidup.\n"
+        "Aturan wajib:\n"
+        f"- Hasilkan TEPAT {len(selected_panels)} scene secara berurutan sesuai nama file panel yang dikirim.\n"
+        "- Gabungan narasi semua scene harus menjadi SATU rangkuman utuh: pembuka (siapa tokohnya & situasinya), "
+        "konflik, titik balik/klimaks, lalu penutup dengan hook penasaran untuk episode berikutnya.\n"
+        "- JANGAN membacakan ulang dialog satu per satu; ringkas maknanya. Sebut nama tokoh jika terlihat di teks panel.\n"
+        "- Tulis narasi Bahasa Indonesia yang natural, mengalir, emosional (seperti manusia bercerita, BUKAN terjemahan kaku).\n"
+        "- Sisipkan tanda jeda napas yang terasa hidup berupa tanda koma (,) dan elipsis (...) di bagian klimaks/emosional.\n"
+        "- Panjang tiap narasi panel: 12–24 kata (padat, mengalir nyaman dibacakan voiceover).\n"
+        "- Tentukan camera_focus terbaik untuk tiap panel:\n"
+        "  * 'zoom_face' -> saat fokus ekspresi wajah/tatapan karakter.\n"
+        "  * 'pan_down' -> untuk panel vertikal panjang atau membaca alur dari atas ke bawah.\n"
+        "  * 'zoom_out' -> untuk adegan pembuka latar/ruangan atau penutup luas.\n"
+        "  * 'dramatic_shake' -> untuk panel kejutan, konflik, pengakuan, atau klimaks emosional.\n"
+        "- Tentukan ambience_track yang paling sesuai ('romantic_warm.wav', 'melancholy_rain.wav', atau 'horror_cinematic.wav').\n"
+        "- Sertakan kredit judul/komik secara sopan di social_metadata.body_caption."
+    )
+
+    parts: list[dict] = [
+        {
+            "text": (
+                "Berikut metadata & urutan panel komik untuk diceritakan menjadi storyboard JSON:\n"
+                + json.dumps(
+                    {
+                        "series_title": comic_meta.get("series_title", ""),
+                        "episode_title": comic_meta.get("episode_title", ""),
+                        "author": comic_meta.get("author", ""),
+                        "topic_hint": topic or "",
+                        "panel_files": [p.name for p in selected_panels],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        }
+    ]
+    for idx, p_path in enumerate(selected_panels, start=1):
+        b64_data, orig_w, orig_h = _encode_panel_jpeg_b64(p_path)
+        parts.append({"text": f"Panel {idx}: file={p_path.name} ({orig_w}x{orig_h}px)"})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64_data}})
+
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": 0.72,
+            "responseMimeType": "application/json",
+            "responseSchema": _gemini_comic_response_schema(),
+        },
+    }
+
+    body, model_used = post_gemini(payload, api_key, timeout=65)
+    print(f"[00_fetch_trends] Gemini model dipakai: {model_used}")
+    text_out = (
+        body.get("candidates", [{}])[0]
+        .get("content", {})
+        .get("parts", [{}])[0]
+        .get("text", "")
+    )
+    if not text_out:
+        raise RuntimeError("Empty response text from Gemini Vision API")
+
+    parsed = json.loads(text_out)
+    return _normalize_comic_gemini_storyboard(parsed, selected_panels, fallback, niche, video_format)
+
+
 def build_storyboard_smart(
     trend: dict,
     topic: str | None,
@@ -1672,17 +2162,40 @@ def build_storyboard_smart(
     requested_theme: str = "auto",
 ) -> tuple[dict, str]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    if mode == "comic_story":
+        panel_paths, comic_meta = _load_comic_panels_and_meta()
+        if not api_key:
+            print("[00_fetch_trends] GEMINI_API_KEY not set; using sequential local comic narration fallback.")
+            sb = build_comic_fallback_storyboard(panel_paths, comic_meta, trend, topic, niche, video_format)
+            engine = "comic_local_fallback"
+        else:
+            try:
+                print(
+                    f"[00_fetch_trends] Analyzing {comic_panel_limit(video_format, len(panel_paths))} "
+                    f"comic panel(s) via Gemini Vision ({', '.join(gemini_model_candidates())})..."
+                )
+                sb = generate_comic_storyboard_with_gemini(
+                    panel_paths, comic_meta, trend, topic, api_key, niche, video_format
+                )
+                engine = "gemini-vision"
+            except Exception as exc:
+                print(
+                    f"[00_fetch_trends] Gemini Vision failed ({exc}); "
+                    "falling back to sequential local comic generator."
+                )
+                sb = build_comic_fallback_storyboard(panel_paths, comic_meta, trend, topic, niche, video_format)
+                engine = "comic_local_fallback"
+    elif not api_key:
         print("[00_fetch_trends] GEMINI_API_KEY not set; using local Creative Angle Matrix.")
         sb = build_storyboard(trend, topic, mode=mode, niche=niche, video_format=video_format)
         engine = "local_matrix"
     else:
         try:
             print(
-                f"[00_fetch_trends] Generating {video_format}/{niche} script via Gemini (gemini-3.8-flash)..."
+                f"[00_fetch_trends] Generating {video_format}/{niche} script via Gemini ({gemini_model_candidates()[0]})..."
             )
             sb = generate_storyboard_with_gemini(trend, topic, api_key, mode, niche, video_format)
-            engine = "gemini-3.8-flash"
+            engine = "gemini"
         except Exception as exc:
             print(
                 f"[00_fetch_trends] Gemini request failed ({exc}); "
@@ -1696,7 +2209,7 @@ def build_storyboard_smart(
         requested_theme,
         sb.get("theme_id", "midnight_gold"),
         trend.get("source_url", ""),
-        dark_only=bool(sb.get("is_horror")),
+        dark_only=bool(sb.get("is_horror") or mode == "comic_story"),
         storyboard=sb,
     )
     return sb, engine
@@ -1710,6 +2223,8 @@ def main() -> None:
     parser.add_argument("--format", dest="video_format", type=str, default="tiktok", choices=list(VALID_FORMATS))
     parser.add_argument("--ref", type=str, default="", help="Reference URL (website or TikTok)")
     parser.add_argument("--url", type=str, default="", help="Alias for --ref")
+    parser.add_argument("--comic-url", type=str, default="", help="Webtoon/comic episode URL (for comic_story)")
+    parser.add_argument("--comic-dir", type=str, default="", help="Local comic panels directory (for comic_story)")
     parser.add_argument("--topic", type=str, default="", help="Optional topic/idea when not using --ref")
     parser.add_argument("--theme", type=str, default="auto", choices=["auto", *VALID_THEMES])
     parser.add_argument("--image", type=str, default="", help="Optional product image path or URL")
@@ -1722,13 +2237,36 @@ def main() -> None:
     parser.add_argument("--brand", type=str, default=None, help="Tips: brand to mention (empty = neutral)")
     args = parser.parse_args()
 
-    ref_url = sanitize_ref_url(args.ref or args.url)
+    ref_url = sanitize_ref_url(args.comic_url or args.ref or args.url)
     TRENDS_DIR.mkdir(parents=True, exist_ok=True)
     SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 
     preset = get_niche_preset(args.niche)
 
-    if ref_url:
+    if args.mode == "comic_story":
+        _, comic_meta = _load_comic_panels_and_meta()
+        effective_topic = (
+            args.topic
+            or clean_text(str(comic_meta.get("episode_title") or comic_meta.get("series_title") or ""))
+            or preset["label"]
+        )
+        source_url = clean_text(str(comic_meta.get("source_url") or ref_url or args.comic_dir or ""))
+        trend_data = {
+            "source_url": source_url,
+            "ref_kind": "comic",
+            "brand_name": clean_text(str(comic_meta.get("series_title") or "Webtoon Recap")),
+            "title": effective_topic,
+            "meta_description": effective_topic,
+            "h1": [effective_topic],
+            "h2": [],
+            "h3": [],
+            "pain_points": [],
+            "features": [],
+            "paragraphs": [],
+            "candidate_images": [],
+            "scraped_at": datetime.now(timezone.utc).isoformat(),
+        }
+    elif ref_url:
         print(f"[00_fetch_trends] Extracting reference URL: {ref_url}")
         trend_data = scrape_url(ref_url)
     else:
