@@ -7,6 +7,7 @@ import { PresenterOverlay } from "./components/PresenterOverlay";
 import { CharacterScene } from "./scenes/CharacterScene";
 import { TopProgressBar } from "./components/TopProgressBar";
 import { ChatSimScene } from "./scenes/ChatSimScene";
+import { ComicMotionScene } from "./scenes/ComicMotionScene";
 import { DeviceMockupScene } from "./scenes/DeviceMockupScene";
 import { DynamicAdScene } from "./scenes/DynamicAdScene";
 import { GenerativeArtScene } from "./scenes/GenerativeArtScene";
@@ -30,6 +31,10 @@ const renderScene = (
   storyboard: StoryboardData,
   sceneIndex: number
 ) => {
+  if (scene.scene_type === "comic_motion") {
+    return <ComicMotionScene scene={scene} theme={theme} />;
+  }
+
   if (scene.scene_type === "character_story") {
     return (
       <CharacterScene
@@ -199,7 +204,11 @@ export const MainVideo: React.FC<MainVideoProps> = ({
               {idx > 0 && (
                 <Audio
                   src={staticFile(`sfx/${scene.sfx || "whoosh"}.wav`)}
-                  volume={0.42}
+                  volume={
+                    storyboard.mode === "comic_story" || scene.scene_type === "comic_motion"
+                      ? 0.2
+                      : 0.42
+                  }
                 />
               )}
               {renderScene(scene, theme, storyboard, idx)}
@@ -226,6 +235,7 @@ export const MainVideo: React.FC<MainVideoProps> = ({
 
       <TopProgressBar theme={theme} />
       {storyboard.mode !== "storytelling" &&
+        storyboard.mode !== "comic_story" &&
         !(storyboard.content_type === "tips" && !storyboard.brand_name) && (
         <BrandWatermark
           brandName={storyboard.brand_name || "etalase.online"}

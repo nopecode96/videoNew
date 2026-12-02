@@ -1,9 +1,10 @@
 import { ThemeConfig } from "../themes/themeRegistry";
 
 export type VideoFormat = "tiktok" | "youtube";
-export type ContentMode = "promosi" | "storytelling";
+export type ContentMode = "promosi" | "storytelling" | "comic_story";
 
 export type SceneType =
+  | "comic_motion"
   | "generative_art"
   | "dynamic_ad"
   | "story_2d"
@@ -14,6 +15,12 @@ export type SceneType =
   | "split_compare"
   | "stat_chart"
   | "character_story";
+
+export type CameraFocus =
+  | "zoom_face"
+  | "pan_down"
+  | "zoom_out"
+  | "dramatic_shake";
 
 export type PromoLayout =
   | "poster_depth_hero"
@@ -160,6 +167,11 @@ export interface SceneData {
   frame_shape?: FrameShape;
   character_poses?: Record<string, string>;
   character_overlay?: boolean;
+  comic_panel?: string;
+  panel_width?: number;
+  panel_height?: number;
+  camera_focus?: CameraFocus;
+  ambience_track?: string;
 }
 
 export interface AudioProfile {

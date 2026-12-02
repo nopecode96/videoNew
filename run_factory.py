@@ -107,8 +107,8 @@ def main() -> None:
         "--mode",
         type=str,
         default="promosi",
-        choices=["promosi", "storytelling"],
-        help="Content mode: promosi or storytelling (default: promosi)",
+        choices=["promosi", "storytelling", "comic_story"],
+        help="Content mode: promosi, storytelling, or comic_story (default: promosi)",
     )
     parser.add_argument(
         "--niche",
@@ -127,6 +127,8 @@ def main() -> None:
     )
     parser.add_argument("--ref", type=str, default="", help="Reference URL (website, Shopee, or TikTok)")
     parser.add_argument("--url", type=str, default="", help="Backward-compatible alias for --ref")
+    parser.add_argument("--comic-url", type=str, default="", help="Webtoon/comic episode URL (for --mode comic_story)")
+    parser.add_argument("--comic-dir", type=str, default="", help="Local comic panels directory (for --mode comic_story)")
     parser.add_argument("--topic", type=str, default="", help="Optional topic/idea if not using --ref")
     parser.add_argument("--image", type=str, default="", help="Optional product image file path or URL")
     parser.add_argument("--price", type=str, default="", help="Optional promo price badge (e.g. 'Rp 2.899.000')")
@@ -229,6 +231,12 @@ def main() -> None:
             args.topic = spec["default_topic"]
 
     ref_url = sanitize_ref_url(args.ref or args.url)
+    comic_url = sanitize_ref_url(args.comic_url)
+    if args.mode == "comic_story":
+        if not comic_url and not args.comic_dir and ref_url:
+            comic_url = ref_url
+        if not comic_url and not args.comic_dir:
+            parser.error("--mode comic_story membutuhkan --comic-url <url> atau --comic-dir <folder>")
 
     FINAL_DIR.mkdir(parents=True, exist_ok=True)
     if args.output:
@@ -244,7 +252,16 @@ def main() -> None:
 
     py = sys.executable
 
-    # Step 1: Fetch trends/reference & generate multi-niche/multi-format storyboard
+    if args.mode == "comic_story":
+        # Step 1 (comic_story): Extract & slice comic panels + generate SFX/ambience first
+        step_comic_assets = [py, str(PIPELINE_DIR / "02_capture_assets.py")]
+        if comic_url:
+            step_comic_assets.extend(["--comic-url", comic_url])
+        if args.comic_dir:
+            step_comic_assets.extend(["--comic-dir", args.comic_dir])
+        run_step(step_comic_assets, ROOT_DIR, "02_capture_assets (Extract & Slice Comic Panels + SFX)")
+
+    # Step 1/2: Fetch trends/reference or analyze comic panels via Gemini Vision -> storyboard.json
     step0_cmd = [
         py,
         str(PIPELINE_DIR / "00_fetch_trends.py"),
@@ -257,6 +274,10 @@ def main() -> None:
         "--theme",
         args.theme,
     ]
+    if comic_url:
+        step0_cmd.extend(["--comic-url", comic_url])
+    if args.comic_dir:
+        step0_cmd.extend(["--comic-dir", args.comic_dir])
     if ref_url:
         step0_cmd.extend(["--ref", ref_url])
     if args.topic:
@@ -275,9 +296,9 @@ def main() -> None:
         )
         if args.content_type == "tips":
             step0_cmd.extend(["--brand", args.brand])
-    run_step(step0_cmd, ROOT_DIR, "00_fetch_trends (Scrape & Storyboard)")
+    run_step(step0_cmd, ROOT_DIR, "00_fetch_trends (Vision/Scrape & Storyboard)")
 
-    # Step 2: Generate voiceover + word-level timestamps
+    # Step 2/3: Generate voiceover + word-level timestamps
     run_step(
         [
             py,
@@ -291,13 +312,14 @@ def main() -> None:
         f"01_gen_voice (TTS: {args.tts_engine} & Subtitles)",
     )
 
-    # Step 3: Capture mobile mockup, rembg product cutout, & SFX
-    step2_cmd = [py, str(PIPELINE_DIR / "02_capture_assets.py")]
-    if ref_url:
-        step2_cmd.extend(["--ref", ref_url])
-    if args.image:
-        step2_cmd.extend(["--image", args.image])
-    run_step(step2_cmd, ROOT_DIR, "02_capture_assets (Mockup, rembg Cutout & SFX)")
+    if args.mode != "comic_story":
+        # Step 3: Capture mobile mockup, rembg product cutout, & SFX
+        step2_cmd = [py, str(PIPELINE_DIR / "02_capture_assets.py")]
+        if ref_url:
+            step2_cmd.extend(["--ref", ref_url])
+        if args.image:
+            step2_cmd.extend(["--image", args.image])
+        run_step(step2_cmd, ROOT_DIR, "02_capture_assets (Mockup, rembg Cutout & SFX)")
 
     # Step 4: Sync assets and JSON data to studio/public/
     run_step([py, str(PIPELINE_DIR / "03_sync_to_studio.py")], ROOT_DIR, "03_sync_to_studio")

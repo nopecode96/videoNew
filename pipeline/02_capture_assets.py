@@ -36,7 +36,13 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 TRENDS_DIR = ROOT_DIR / "01_trends"
 SCRIPTS_DIR = ROOT_DIR / "02_scripts"
 ASSETS_DIR = ROOT_DIR / "03_assets"
+RAW_PANELS_DIR = ASSETS_DIR / "raw_panels"
+COMIC_PANELS_DIR = ASSETS_DIR / "comic_panels"
+COMIC_META_FILE = ASSETS_DIR / "comic_meta.json"
 SFX_DIR = ROOT_DIR / "studio" / "public" / "sfx"
+
+VALID_COMIC_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+WEBTOON_REFERER = "https://www.webtoons.com/"
 
 SAMPLE_RATE = 44100
 USER_AGENT = (
@@ -586,23 +592,480 @@ def generate_cf_backgrounds(storyboard: dict) -> None:
         print(f"[02_capture_assets] Verified AI background -> {out_img}")
 
 
+def _natural_sort_key(path: Path) -> list[int | str]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", path.name)]
+
+
+def _clear_dir_files(target_dir: Path) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for item in target_dir.iterdir():
+        if item.name == ".gitkeep":
+            continue
+        if item.is_file():
+            item.unlink()
+
+
+def _print_comic_copyright_notice(source_label: str) -> None:
+    print(
+        "\n" + "=" * 62 + "\n"
+        "[PERINGATAN HAK CIPTA & KREDIT SUMBER KOMIK]\n"
+        f"Sumber panel : {source_label}\n"
+        "Pengingat    : Cantumkan kredit kreator, judul komik, & platform\n"
+        "               asli (mis. LINE Webtoon) di deskripsi/caption,\n"
+        "               serta pastikan penggunaan sesuai ketentuan fair use / izin.\n"
+        + "=" * 62
+    )
+
+
+def _find_content_segments_by_gutter(
+    arr_rgb: np.ndarray,
+    strict_solid: bool = True,
+    min_gutter_px: int = 16,
+    min_panel_height: int = 180,
+) -> list[tuple[int, int]]:
+    """Detect solid white/black (or uniform) horizontal dividers and return [y0, y1) content bands."""
+    h, w, _ = arr_rgb.shape
+    margin_x = max(1, int(w * 0.02))
+    mid = arr_rgb[:, margin_x : max(margin_x + 1, w - margin_x), :].astype(np.float32)
+
+    row_mean = mid.mean(axis=(1, 2))
+    row_std = mid.std(axis=(1, 2))
+
+    if strict_solid:
+        is_gutter = ((row_mean >= 238.0) | (row_mean <= 20.0)) & (row_std <= 9.0)
+    else:
+        is_gutter = row_std <= 6.0
+
+    # Walk rows to build non-gutter segments separated by gutter bands >= min_gutter_px
+    segments: list[tuple[int, int]] = []
+    in_seg = False
+    seg_start = 0
+    gutter_run = 0
+
+    for y in range(h):
+        if not is_gutter[y]:
+            if not in_seg:
+                seg_start = y
+                in_seg = True
+            gutter_run = 0
+        else:
+            if in_seg:
+                gutter_run += 1
+                if gutter_run >= min_gutter_px:
+                    seg_end = y - gutter_run + 1
+                    if seg_end - seg_start >= min_panel_height:
+                        segments.append((seg_start, seg_end))
+                    in_seg = False
+                    gutter_run = 0
+
+    if in_seg:
+        seg_end = h - gutter_run
+        if seg_end - seg_start >= min_panel_height:
+            segments.append((seg_start, seg_end))
+
+    return segments
+
+
+def slice_comic_panels(
+    raw_paths: list[Path],
+    out_dir: Path,
+    max_panels: int = 12,
+) -> list[dict]:
+    """
+    Use Pillow + NumPy to detect solid white/black dividers in tall vertical Webtoon strips
+    and slice them into proportional individual comic panels (`panel_01.png`, ...).
+    """
+    _clear_dir_files(out_dir)
+    panels_meta: list[dict] = []
+    panel_idx = 0
+
+    for raw_path in raw_paths:
+        if panel_idx >= max_panels:
+            break
+        with Image.open(raw_path) as im:
+            rgb_img = im.convert("RGB")
+        w, h = rgb_img.size
+        arr = np.asarray(rgb_img)
+
+        min_h = max(160, int(w * 0.25))
+        segments = _find_content_segments_by_gutter(arr, strict_solid=True, min_gutter_px=16, min_panel_height=min_h)
+        if not segments:
+            # Whole strip has no solid border; keep intact if visually rich
+            if float(arr.std()) >= 12.0 and h >= min_h:
+                segments = [(0, h)]
+
+        # Second pass: subdivide ultra-tall segments using gentler uniform bands or aspect cap
+        refined_segments: list[tuple[int, int]] = []
+        for y0, y1 in segments:
+            seg_h = y1 - y0
+            if seg_h > w * 2.15:
+                sub_arr = arr[y0:y1]
+                sub_segs = _find_content_segments_by_gutter(
+                    sub_arr, strict_solid=False, min_gutter_px=20, min_panel_height=max(200, int(w * 0.38))
+                )
+                if len(sub_segs) > 1:
+                    for sy0, sy1 in sub_segs:
+                        refined_segments.append((y0 + sy0, y0 + sy1))
+                    continue
+                # Fallback proportional split if still excessively tall (>2.6x width)
+                if seg_h > w * 2.6:
+                    target_h = int(w * 1.45)
+                    cur = y0
+                    while cur < y1:
+                        nxt = min(y1, cur + target_h)
+                        if y1 - nxt < int(w * 0.45):
+                            nxt = y1
+                        refined_segments.append((cur, nxt))
+                        cur = nxt
+                    continue
+            refined_segments.append((y0, y1))
+
+        for y0, y1 in refined_segments:
+            if panel_idx >= max_panels:
+                break
+            crop_arr = arr[y0:y1]
+            # Skip solid blank/single-color transition frames
+            if float(crop_arr.std()) < 11.0 or (y1 - y0) < min_h:
+                continue
+
+            panel_idx += 1
+            out_path = out_dir / f"panel_{panel_idx:02d}.png"
+            cropped = rgb_img.crop((0, y0, w, y1))
+            cropped.save(out_path, format="PNG")
+            panels_meta.append(
+                {
+                    "filename": out_path.name,
+                    "source_raw": raw_path.name,
+                    "width": cropped.width,
+                    "height": cropped.height,
+                }
+            )
+
+    if not panels_meta and raw_paths:
+        # Safety fallback: copy raw images verbatim as numbered panels
+        for idx, rp in enumerate(raw_paths[:max_panels], start=1):
+            with Image.open(rp) as im:
+                rgb_img = im.convert("RGB")
+                out_path = out_dir / f"panel_{idx:02d}.png"
+                rgb_img.save(out_path, format="PNG")
+                panels_meta.append(
+                    {
+                        "filename": out_path.name,
+                        "source_raw": rp.name,
+                        "width": rgb_img.width,
+                        "height": rgb_img.height,
+                    }
+                )
+
+    return panels_meta
+
+
+def select_story_panels(candidates: list[dict], k: int) -> list[dict]:
+    """
+    Pick ``k`` panels spread evenly across the whole episode (always keeping the first and last
+    panel) so a recap/summary covers the beginning, middle, and ending instead of only the opening.
+    """
+    n = len(candidates)
+    if k <= 0:
+        return []
+    if n <= k:
+        return list(candidates)
+    if k == 1:
+        return [candidates[0]]
+    picked: list[int] = []
+    for i in range(k):
+        idx = round(i * (n - 1) / (k - 1))
+        if idx not in picked:
+            picked.append(idx)
+    return [candidates[i] for i in picked]
+
+
+def extract_webtoon_panels(
+    comic_url: str,
+    max_raw: int = 12,
+    max_panels: int = 12,
+    max_strips: int = 90,
+) -> dict:
+    """
+    Use Playwright with normal browser User-Agent + Webtoon Referer to scroll through an episode,
+    hydrate lazy-loaded panel images, and download the episode strips. All strips are sliced into
+    candidate panels, then ``max_panels`` (8-12) story panels spread across the WHOLE episode are kept
+    in 03_assets/comic_panels/ (so a recap covers start -> ending), and only the raw strips those
+    panels came from (max ``max_raw``) are kept in 03_assets/raw_panels/.
+    """
+    clean_url = sanitize_ref_url(comic_url)
+    parsed_u = urlparse(clean_url)
+    referer = WEBTOON_REFERER if "webtoons.com" in parsed_u.netloc.lower() else f"{parsed_u.scheme}://{parsed_u.netloc}/"
+    _print_comic_copyright_notice(clean_url)
+
+    _clear_dir_files(RAW_PANELS_DIR)
+    _clear_dir_files(COMIC_PANELS_DIR)
+
+    print(f"[02_capture_assets][comic] Membuka URL episode komik via Playwright: {clean_url}")
+    raw_paths: list[Path] = []
+    meta_info = {"series_title": "", "episode_title": "", "author": ""}
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=USER_AGENT,
+            viewport={"width": 1280, "height": 900},
+            locale="id-ID",
+            extra_http_headers={"Referer": referer},
+        )
+        page = context.new_page()
+        page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(1500)
+
+        # Hydrate lazy images and smoothly scroll through episode
+        page.evaluate(
+            """async () => {
+                document.querySelectorAll('img[data-url]').forEach(img => {
+                    const du = img.getAttribute('data-url');
+                    if (du && (!img.src || img.src.includes('bg_transparency') || img.src.includes('blank'))) {
+                        img.src = du;
+                    }
+                });
+                const totalH = Math.min(document.body.scrollHeight || 18000, 140000);
+                for (let y = 0; y <= totalH; y += 900) {
+                    window.scrollTo(0, y);
+                    await new Promise(r => setTimeout(r, 120));
+                }
+                window.scrollTo(0, 0);
+            }"""
+        )
+        page.wait_for_timeout(1200)
+
+        meta_info = page.evaluate(
+            """() => {
+                const txt = (sel) => {
+                    const el = document.querySelector(sel);
+                    return el ? (el.innerText || el.content || '').trim() : '';
+                };
+                const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+                const series = txt('.subj_info .subj') || ogTitle.split('|')[0]?.trim() || '';
+                const ep = txt('.subj_info h1') || txt('h1.subj_episode') || txt('h1') || document.title || '';
+                const author = txt('.author_area') || txt('.ly_creator .name') || '';
+                return { series_title: series, episode_title: ep, author };
+            }"""
+        )
+
+        img_urls: list[str] = page.evaluate(
+            """() => {
+                const priority = Array.from(document.querySelectorAll('#_imageList img, .viewer_lst img, .viewer_img img'));
+                const list = priority.length > 0 ? priority : Array.from(document.querySelectorAll('img'));
+                const seen = new Set();
+                const out = [];
+                for (const img of list) {
+                    const cand = (img.getAttribute('data-url') || img.currentSrc || img.src || '').trim();
+                    if (!cand || cand.startsWith('data:')) continue;
+                    const lower = cand.toLowerCase();
+                    if (lower.endsWith('.svg') || lower.includes('blank.gif') || lower.includes('bg_transparency')) continue;
+                    const rect = img.getBoundingClientRect();
+                    const nw = img.naturalWidth || rect.width || 0;
+                    const nh = img.naturalHeight || rect.height || 0;
+                    if (priority.length === 0 && (nw < 280 || nh < 120)) continue;
+                    if (seen.has(cand)) continue;
+                    seen.add(cand);
+                    out.push(cand);
+                }
+                return out;
+            }"""
+        )
+
+        selected_urls = img_urls[:max_strips]
+        print(
+            f"[02_capture_assets][comic] Menemukan {len(img_urls)} gambar, mengunduh {len(selected_urls)} strip "
+            "untuk dipilih panel ceritanya..."
+        )
+
+        for idx, img_url in enumerate(selected_urls, start=1):
+            raw_bytes: bytes | None = None
+            try:
+                api_resp = context.request.get(
+                    img_url,
+                    headers={"Referer": referer, "User-Agent": USER_AGENT},
+                    timeout=20000,
+                )
+                if api_resp.ok:
+                    raw_bytes = api_resp.body()
+            except Exception:
+                raw_bytes = None
+
+            if not raw_bytes:
+                try:
+                    req_resp = requests.get(
+                        img_url,
+                        headers={"Referer": referer, "User-Agent": USER_AGENT},
+                        timeout=20,
+                    )
+                    if req_resp.status_code == 200:
+                        raw_bytes = req_resp.content
+                except Exception:
+                    raw_bytes = None
+
+            if not raw_bytes:
+                continue
+
+            try:
+                with Image.open(io.BytesIO(raw_bytes)) as im:
+                    rgb = im.convert("RGB")
+                    if rgb.width < 220 or rgb.height < 100:
+                        continue
+                    raw_out = RAW_PANELS_DIR / f"raw_{idx:02d}.png"
+                    rgb.save(raw_out, format="PNG")
+                    raw_paths.append(raw_out)
+            except Exception:
+                continue
+
+        browser.close()
+
+    if not raw_paths:
+        raise RuntimeError(
+            f"Gagal mengekstrak panel gambar komik dari {clean_url}. "
+            "Coba unduh manual panelnya ke folder dan gunakan --comic-dir <folder>."
+        )
+
+    max_panels = max(8, min(12, max_panels))
+    candidates_dir = ASSETS_DIR / ".comic_candidates"
+    candidates = slice_comic_panels(raw_paths, candidates_dir, max_panels=400)
+    chosen = select_story_panels(candidates, max_panels)
+
+    _clear_dir_files(COMIC_PANELS_DIR)
+    panels_meta: list[dict] = []
+    for idx, cand in enumerate(chosen, start=1):
+        out_name = f"panel_{idx:02d}.png"
+        (candidates_dir / cand["filename"]).replace(COMIC_PANELS_DIR / out_name)
+        panels_meta.append({**cand, "filename": out_name, "candidate": cand["filename"]})
+
+    # Clean temporary candidates and keep at most `max_raw` raw strips (the ones actually used)
+    _clear_dir_files(candidates_dir)
+    candidates_dir.rmdir()
+    used_raw = {m["source_raw"] for m in panels_meta}
+    kept_raw = sorted(used_raw)[: max(8, min(12, max_raw))]
+    for rp in raw_paths:
+        if rp.name not in kept_raw:
+            rp.unlink(missing_ok=True)
+    print(
+        f"[02_capture_assets][comic] {len(candidates)} kandidat panel dari {len(raw_paths)} strip; "
+        f"dipilih {len(panels_meta)} panel yang tersebar dari awal sampai akhir episode."
+    )
+
+    comic_meta = {
+        "source_type": "webtoon_url",
+        "source_url": clean_url,
+        "series_title": meta_info.get("series_title", ""),
+        "episode_title": meta_info.get("episode_title", ""),
+        "author": meta_info.get("author", ""),
+        "raw_panel_count": len(kept_raw),
+        "downloaded_strip_count": len(raw_paths),
+        "candidate_panel_count": len(candidates),
+        "panel_count": len(panels_meta),
+        "panels": panels_meta,
+    }
+    COMIC_META_FILE.write_text(json.dumps(comic_meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"[02_capture_assets][comic] Tersimpan {len(kept_raw)} raw strip -> {RAW_PANELS_DIR} | "
+        f"{len(panels_meta)} panel proporsional -> {COMIC_PANELS_DIR}"
+    )
+    return comic_meta
+
+
+def load_local_comic_dir(comic_dir: str, max_panels: int = 12) -> dict:
+    """Read and naturally sort local .png/.jpg/.webp comic panels into 03_assets/comic_panels/."""
+    src_dir = Path(comic_dir).expanduser().resolve()
+    if not src_dir.exists() or not src_dir.is_dir():
+        raise FileNotFoundError(f"Folder panel komik tidak ditemukan: {src_dir}")
+
+    _print_comic_copyright_notice(str(src_dir))
+    _clear_dir_files(RAW_PANELS_DIR)
+    _clear_dir_files(COMIC_PANELS_DIR)
+
+    files = sorted(
+        [p for p in src_dir.iterdir() if p.is_file() and p.suffix.lower() in VALID_COMIC_EXTS],
+        key=_natural_sort_key,
+    )
+    if not files:
+        raise ValueError(f"Tidak ada file gambar (.png/.jpg/.webp) di folder komik: {src_dir}")
+
+    if len(files) > max_panels:
+        print(
+            f"[02_capture_assets][comic] {len(files)} gambar ditemukan; memilih {max_panels} yang tersebar "
+            "dari awal sampai akhir agar rangkuman mencakup seluruh cerita."
+        )
+        files = [c["path"] for c in select_story_panels([{"path": f} for f in files], max_panels)]
+
+    panels_meta: list[dict] = []
+    for idx, src_path in enumerate(files, start=1):
+        with Image.open(src_path) as im:
+            rgb = im.convert("RGB")
+            out_path = COMIC_PANELS_DIR / f"panel_{idx:02d}.png"
+            rgb.save(out_path, format="PNG")
+            panels_meta.append(
+                {
+                    "filename": out_path.name,
+                    "source_file": src_path.name,
+                    "width": rgb.width,
+                    "height": rgb.height,
+                }
+            )
+
+    comic_meta = {
+        "source_type": "local_dir",
+        "source_url": str(src_dir),
+        "series_title": src_dir.name,
+        "episode_title": src_dir.name,
+        "author": "",
+        "raw_panel_count": len(panels_meta),
+        "panel_count": len(panels_meta),
+        "panels": panels_meta,
+    }
+    COMIC_META_FILE.write_text(json.dumps(comic_meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"[02_capture_assets][comic] Memuat {len(panels_meta)} panel komik lokal dari {src_dir} -> {COMIC_PANELS_DIR}")
+    return comic_meta
+
+
+def _clean_non_comic_assets() -> None:
+    for p in (ASSETS_DIR / "mockup.png", ASSETS_DIR / "product_cutout.png", ASSETS_DIR / "product_palette.json"):
+        p.unlink(missing_ok=True)
+    for bg_file in ASSETS_DIR.glob("bg_*.png"):
+        bg_file.unlink(missing_ok=True)
+
+
 def main() -> None:
     load_dotenv(ROOT_DIR / ".env")
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
-    parser = argparse.ArgumentParser(description="Generate SFX, mockup, rembg cutout, and optional AI assets")
+    parser = argparse.ArgumentParser(description="Generate SFX, mockup, rembg cutout, comic panels, and optional AI assets")
     parser.add_argument("--ref", type=str, default="", help="Reference URL (website, Shopee, or TikTok)")
     parser.add_argument("--url", type=str, default="", help="Alias for --ref")
     parser.add_argument("--image", type=str, default="", help="Optional product image file path or URL")
+    parser.add_argument("--comic-url", type=str, default="", help="Webtoon/comic episode URL to extract panels")
+    parser.add_argument("--comic-dir", type=str, default="", help="Local directory containing comic panel images")
     args = parser.parse_args()
 
     generate_sfx_pack()
     generate_ambient_soundscapes()
 
+    if args.comic_dir:
+        _clean_non_comic_assets()
+        load_local_comic_dir(args.comic_dir)
+        return
+
+    if args.comic_url:
+        _clean_non_comic_assets()
+        extract_webtoon_panels(args.comic_url)
+        return
+
     storyboard_path = SCRIPTS_DIR / "storyboard.json"
     storyboard = json.loads(storyboard_path.read_text(encoding="utf-8")) if storyboard_path.exists() else {}
     trend_path = TRENDS_DIR / "latest_trend.json"
     trend = json.loads(trend_path.read_text(encoding="utf-8")) if trend_path.exists() else {}
+
+    if storyboard.get("mode") == "comic_story":
+        _clean_non_comic_assets()
+        print("[02_capture_assets] Mode comic_story aktif; menggunakan panel di 03_assets/comic_panels/.")
+        return
 
     target_url = sanitize_ref_url(args.ref or args.url or storyboard.get("source_url", ""))
     mockup_path = ASSETS_DIR / "mockup.png"
